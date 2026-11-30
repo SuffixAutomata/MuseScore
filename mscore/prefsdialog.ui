@@ -2815,6 +2815,25 @@
          </layout>
         </widget>
        </item>
+       <item row="2" column="0">
+        <widget class="QGroupBox" name="groupBox_playback">
+         <property name="title">
+          <string>Playback</string>
+         </property>
+         <layout class="QVBoxLayout" name="playbackLayout">
+          <item>
+           <widget class="QCheckBox" name="predictivePreRoll">
+            <property name="text">
+             <string>Enable predictive playback pre-roll</string>
+            </property>
+            <property name="toolTip">
+             <string>While playback is stopped, prepare notes that would still be sounding at the cursor.</string>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
        <item row="3" column="0">
         <spacer name="verticalSpacer_7">
          <property name="orientation">
@@ -4478,6 +4497,7 @@ Adjusting latency can help synchronize your MIDI hardware with MuseScore's inter
   <tabstop>partStyle</tabstop>
   <tabstop>partStyleButton</tabstop>
   <tabstop>showMidiControls</tabstop>
+  <tabstop>predictivePreRoll</tabstop>
   <tabstop>pulseaudioDriver</tabstop>
   <tabstop>portaudioDriver</tabstop>
   <tabstop>portaudioApi</tabstop>

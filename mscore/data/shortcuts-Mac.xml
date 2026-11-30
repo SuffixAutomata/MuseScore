@@ -651,6 +651,10 @@
     <seq>Space</seq>
     </SC>
   <SC>
+    <key>playback-preroll</key>
+    <seq>Ctrl+Shift+U</seq>
+    </SC>
+  <SC>
     <key>play-prev-chord</key>
     <seq>Left</seq>
     </SC>

@@ -16,6 +16,8 @@
 
 #include "libmscore/xml.h"
 
+#include <algorithm>
+
 namespace Ms {
 
 bool Shortcut::dirty = false;
@@ -3325,6 +3327,17 @@ Shortcut Shortcut::_sc[] = {
          },
       {
          MsWidget::MAIN_WINDOW,
+         STATE_DISABLED | STATE_NORMAL | STATE_NOTE_ENTRY | STATE_PLAY | STATE_EDIT,
+         "playback-preroll",
+         QT_TRANSLATE_NOOP("action","Toggle predictive playback pre-roll"),
+         QT_TRANSLATE_NOOP("action","Predictive Playback Pre-Roll"),
+         nullptr,
+         Icons::Invalid_ICON,
+         Qt::WindowShortcut,
+         ShortcutFlags::A_CHECKABLE
+         },
+      {
+         MsWidget::MAIN_WINDOW,
          STATE_NORMAL | STATE_NOTE_ENTRY | STATE_PLAY | STATE_EDIT,
          "countin",
          QT_TRANSLATE_NOOP("action","Count-In"),
@@ -4667,9 +4680,7 @@ void Shortcut::read(XmlReader& e)
             }
       }
 
-//---------------------------------------------------------
-//   read
-//---------------------------------------------------------
+static void addUnclaimedDefaultShortcuts(Shortcut* target);
 
 void Shortcut::load()
       {
@@ -4683,6 +4694,8 @@ void Shortcut::load()
       if (MScore::debugMode)
             qDebug("read shortcuts from <%s>", qPrintable(f.fileName()));
 
+      Shortcut* preRoll = getShortcut("playback-preroll");
+      bool hasPreRollEntry = false;
       XmlReader e(&f);
 
       while (e.readNextStartElement()) {
@@ -4695,6 +4708,8 @@ void Shortcut::load()
                                     if (tag == "key") {
                                           QString val(e.readElementText());
                                           sc = getShortcut(qPrintable(val));
+                                          if (sc == preRoll)
+                                                hasPreRollEntry = true;
                                           if (!sc) { // shortcut not found
                                                 if (!(!strcmp(qPrintable(val), "toggle-feedback")
                                                       || !strcmp(qPrintable(val), "toggle-insert-mode"))
@@ -4726,6 +4741,9 @@ void Shortcut::load()
                   e.unknown();
             }
       source = f.fileName();
+      // Older saved profiles predate this action. An explicitly empty entry is an unbinding.
+      if (customSource() && !hasPreRollEntry)
+            addUnclaimedDefaultShortcuts(preRoll);
       dirty = false;
       }
 
@@ -4783,6 +4801,29 @@ static QList<Shortcut1> loadShortcuts(QString fileLocation)
                   e.unknown();
             }
       return list;
+      }
+
+static void addUnclaimedDefaultShortcuts(Shortcut* target)
+      {
+      for (const Shortcut1& binding : loadShortcuts(Shortcut::defaultFileName)) {
+            if (binding.key != target->key())
+                  continue;
+            for (const QKeySequence& key : binding.keys) {
+                  auto conflicts = [&](const Shortcut* other) {
+                        if (!(other->state() & target->state()))
+                              return false;
+                        for (const QKeySequence& assigned : other->keys() + QKeySequence::keyBindings(other->standardKey())) {
+                              if (key.matches(assigned) != QKeySequence::NoMatch || assigned.matches(key) != QKeySequence::NoMatch)
+                                    return true;
+                              }
+                        return false;
+                        };
+                  const auto& shortcuts = Shortcut::shortcuts();
+                  if (std::none_of(shortcuts.cbegin(), shortcuts.cend(), conflicts))
+                        target->addShortcut(key);
+                  }
+            break;
+            }
       }
 
 void Shortcut::loadFromNewFile(QString fileLocation)

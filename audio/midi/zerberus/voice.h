@@ -17,6 +17,7 @@
 #include <cstdint>
 
 #include "filter.h"
+#include "audio/midi/prerollfade.h"
 
 // Disable warning C4201: nonstandard extension used: nameless struct/union in VS2017
 #if (defined (_MSCVER) || defined (_MSC_VER))
@@ -137,6 +138,7 @@ class Voice {
       int _samplesSinceStart;
 
       float gain;
+      Ms::PreRollFade preRollFade;
 
       Phase phase, phaseIncr;
 
@@ -157,6 +159,7 @@ class Voice {
 
       void start(Channel* channel, int key, int velo, const Zone*, double durSinceNoteOn);
       void updateEnvelopes();
+      void fadeInPreRoll() { preRollFade.start(); }
       void process(int frames, float*);
       void updateLoop();
       short getData(long long pos);

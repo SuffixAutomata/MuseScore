@@ -102,6 +102,7 @@ void Voice::start(Channel* c, int key, int v, const Zone* zone, double durSinceN
       _loopStart = z->loopStart;
       _loopEnd   = z->loopEnd;
       _samplesSinceStart = 0;
+      preRollFade.reset();
 
       _offMode  = z->offMode;
       _offBy    = z->offBy;
@@ -242,8 +243,9 @@ void Voice::process(int frames, float* p)
                   if (_state == VoiceState::OFF)
                         break;
 
-                  *p++  += v * envelopes[currentEnvelope].val * leftChannelVol;
-                  *p++  += v * envelopes[currentEnvelope].val * rightChannelVol;
+                  const float amplitude = preRollFade.apply(envelopes[currentEnvelope].val);
+                  *p++  += v * amplitude * leftChannelVol;
+                  *p++  += v * amplitude * rightChannelVol;
 
                   if (V1Envelopes::DELAY != currentEnvelope)
                         phase += phaseIncr;
@@ -278,8 +280,9 @@ void Voice::process(int frames, float* p)
                   if (_state == VoiceState::OFF)
                         break;
 
-                  *p++  += valueL * envelopes[currentEnvelope].val * leftChannelVol;
-                  *p++  += valueR * envelopes[currentEnvelope].val * rightChannelVol;
+                  const float amplitude = preRollFade.apply(envelopes[currentEnvelope].val);
+                  *p++  += valueL * amplitude * leftChannelVol;
+                  *p++  += valueR * amplitude * rightChannelVol;
 
                   if (V1Envelopes::DELAY != currentEnvelope)
                         phase += phaseIncr;

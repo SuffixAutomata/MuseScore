@@ -306,6 +306,7 @@ void PreferenceDialog::start()
       normalWidgets = std::vector<PreferenceItem*>{
                   new IntPreferenceItem(PREF_APP_AUTOSAVE_AUTOSAVETIME, autoSaveTime),
                   new BoolPreferenceItem(PREF_APP_AUTOSAVE_USEAUTOSAVE, autoSave),
+                  new BoolPreferenceItem(PREF_APP_PLAYBACK_PREROLL, predictivePreRoll),
                   new StringPreferenceItem(PREF_APP_PLAYBACK_METRONOME_DOWNBEAT_SOUND, metronomeDownbeatSound),
                   new StringPreferenceItem(PREF_APP_PLAYBACK_METRONOME_BEAT_SOUND, metronomeBeatSound),
                   new StringPreferenceItem(PREF_APP_PATHS_INSTRUMENTLIST1, instrumentList1),

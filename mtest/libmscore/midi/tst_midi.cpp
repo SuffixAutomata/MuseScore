@@ -587,7 +587,12 @@ void TestMidi::playbackPreRoll()
                   synth.play(entry.second, 0);
             }
       float expected[256] {};
-      synth.process(128, expected);
+      // Split the first 16 frames across two callbacks.
+      auto renderStart = [&](float* buffer) {
+            synth.process(5, buffer);
+            synth.process(123, buffer + 10);
+            };
+      renderStart(expected);
 
       PlaybackPreRoll preRoll;
       QVERIFY(preRoll.prepare(*score, midi, events, synth, target));
@@ -618,12 +623,15 @@ void TestMidi::playbackPreRoll()
       QVERIFY(preRoll.activate());
       QVERIFY(!preRoll.activate());
       float actual[256] {};
-      synth.process(128, actual);
+      renderStart(actual);
+      QVERIFY(actual[0] == 0.0f && actual[1] == 0.0f);
       double energy = 0;
       double error = 0;
       for (int i = 0; i < 256; ++i) {
-            energy += expected[i] * expected[i];
-            error += (actual[i] - expected[i]) * (actual[i] - expected[i]);
+            const float t = std::min(i / 2, 15) / 15.0f;
+            const float faded = expected[i] * (t * t * (3.0f - 2.0f * t));
+            energy += faded * faded;
+            error += (actual[i] - faded) * (actual[i] - faded);
             }
       QVERIFY(energy > 0.000001);
       QVERIFY(error < energy * 0.00001);

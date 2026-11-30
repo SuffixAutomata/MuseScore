@@ -148,6 +148,7 @@ void Voice::init(Sample* _sample, Channel* _channel, int _key, int _vel,
       // The final interpolation block can leave cached samples after off().
       // A reused voice must start with the new attack.
       _cachedFrames = _initialCacheFrames = 0;
+      preRollFade.reset();
       id             = _id;
       _noteTuning    = tuning;
       chan           = _channel->getNum();
@@ -1933,13 +1934,13 @@ void Voice::effects(int startBufIdx, int count, float* out, float* reverb, float
                         b1  += b1_incr;
                         }
 
-                  //code duplication is needed to optimize using std::vector::operator[]
-                  float vv = dspValRef * amp_left;
+                  const float output = preRollFade.apply(dspValRef);
+                  float vv = output * amp_left;
                   *out++ += vv;
                   *reverb++ += vv * amp_reverb;
                   *chorus++ += vv * amp_chorus;
 
-                  vv = dspValRef * amp_right;
+                  vv = output * amp_right;
                   *out++ += vv;
                   *reverb++ += vv * amp_reverb;
                   *chorus++ += vv * amp_chorus;
@@ -1953,13 +1954,13 @@ void Voice::effects(int startBufIdx, int count, float* out, float* reverb, float
                   hist2          = hist1;
                   hist1          = dsp_centernode;
 
-                  //code duplication is needed to optimize using std::vector::operator[]
-                  float vv = dspValRef * amp_left;
+                  const float output = preRollFade.apply(dspValRef);
+                  float vv = output * amp_left;
                   *out++ += vv;
                   *reverb++ += vv * amp_reverb;
                   *chorus++ += vv * amp_chorus;
 
-                  vv = dspValRef * amp_right;
+                  vv = output * amp_right;
                   *out++ += vv;
                   *reverb++ += vv * amp_reverb;
                   *chorus++ += vv * amp_chorus;

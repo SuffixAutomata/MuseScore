@@ -154,6 +154,7 @@ void Preferences::init(bool storeInMemoryOnly)
             {PREF_APP_PLAYBACK_FOLLOWSONG,                         new BoolPreference(true)},
             {PREF_APP_PLAYBACK_HIGHLIGHT,                          new BoolPreference(true)},
             {PREF_APP_PLAYBACK_COUNTIN,                            new BoolPreference(false)},
+            {PREF_APP_PLAYBACK_PREROLL,                            new BoolPreference(false, false)},
             {PREF_APP_PLAYBACK_PANPLAYBACK,                        new BoolPreference(true, false)},
             {PREF_APP_PLAYBACK_PLAYREPEATS,                        new BoolPreference(true, false)},
             {PREF_APP_PLAYBACK_SPEEDINCREMENT,                     new IntPreference(5)},

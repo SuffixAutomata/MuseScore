@@ -188,8 +188,11 @@ bool Fluid::beginPreRoll(bool restart)
 void Fluid::endPreRoll(bool promote)
       {
       renderingPreRoll = false;
-      if (promote)
+      if (promote) {
+            for (Voice* voice : qAsConst(activeVoices))
+                  voice->fadeInPreRoll();
             spareValid = false;
+            }
       else
             swapVoiceState();
       preRollMutex.unlock();

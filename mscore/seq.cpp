@@ -192,6 +192,7 @@ Seq::Seq()
       peakTimer[0]       = 0;
       peakTimer[1]       = 0;
 
+      preRollEnabled = preferences.getBool(PREF_APP_PLAYBACK_PREROLL);
       preRollTimer.setSingleShot(true);
       connect(&preRollTimer, &QTimer::timeout, this, &Seq::preparePreRoll);
 
@@ -293,7 +294,7 @@ void Seq::setScoreView(ScoreView* v)
       if (cs) {
             initInstruments();
             connect(cs, &Score::posChanged, this, [this](POS pos, unsigned) {
-                  if (state == Transport::STOP && (pos == POS::CURRENT || pos == POS::LEFT))
+                  if (preRollEnabled && state == Transport::STOP && (pos == POS::CURRENT || pos == POS::LEFT))
                         preRollTimer.start(0);
                   });
             connect(cs, SIGNAL(playlistChanged()), this, SLOT(setPlaylistChanged()));
@@ -307,6 +308,7 @@ void Seq::setScoreView(ScoreView* v)
 void Seq::preferencesChanged()
       {
       cachedPrefs.update();
+      setPreRollEnabled(preferences.getBool(PREF_APP_PLAYBACK_PREROLL));
       reloadMetronomeSamples();
       }
 
@@ -464,14 +466,14 @@ void Seq::start()
             && !preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT);
       const int generation = preRollGeneration.load();
       const bool ready = readyGeneration.load() == generation;
-      const int prepared = localStart && predictedTarget == target && ready
+      const int prepared = preRollEnabled && localStart && predictedTarget == target && ready
             && predictedSettings == preRollSettings(*cs, *_synti)
             ? generation : 0;
       if (preRollLog().isDebugEnabled()) {
             const auto tick = Fraction::fromTicks(cs->repeatList().utick2tick(target));
             const Measure* measure = cs->tick2measure(tick);
             const char* decision = prepared ? "using ready prediction"
-                  : !localStart ? "pre-roll disabled for this start"
+                  : !preRollEnabled || !localStart ? "pre-roll disabled for this start"
                   : predictedTarget != target ? "no prediction for this position"
                   : !ready ? "prediction not ready"
                   : "playback settings changed";
@@ -1169,7 +1171,7 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
       unsigned framesRemain = framesPerPeriod; // the number of frames remaining to be processed by this call to Seq::process
       Transport driverState = _driver->getState();
       QElapsedTimer idleCallback;
-      if (driverState == Transport::STOP)
+      if (preRollEnabled && driverState == Transport::STOP)
             idleCallback.start();
       // Checking for the reposition from JACK Transport
       _driver->checkTransportSeek(playFrame, framesRemain, inCountIn);
@@ -1257,7 +1259,7 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
             // Process the seek and its note-offs before switching voice banks.
             // Both a hit and a miss render ordinary score events in this callback.
             if (preRollForStart) {
-                  const bool current = preRollForStart == audioGeneration && preRollForStart == preRollGeneration.load();
+                  const bool current = preRollEnabled && preRollForStart == audioGeneration && preRollForStart == preRollGeneration.load();
                   const bool activated = current && audioPreRoll.activate();
                   if (preRollLog().isDebugEnabled()) {
                         const int generation = preRollForStart;
@@ -1689,16 +1691,25 @@ void Seq::setMasterSynthesizer(MasterSynthesizer* synth)
       connect(synth, &MasterSynthesizer::soundFontChanged, this, &Seq::invalidatePreRoll);
       }
 
+void Seq::setPreRollEnabled(bool enabled)
+      {
+      if (preRollEnabled.exchange(enabled) != enabled)
+            invalidatePreRoll();
+      }
+
 void Seq::invalidatePreRoll()
       {
       ++preRollGeneration;
       predictedTarget = -1;
-      preRollTimer.start(0);
+      if (preRollEnabled)
+            preRollTimer.start(0);
+      else
+            preRollTimer.stop();
       }
 
 void Seq::preparePreRoll()
       {
-      if (!_driver || !cs || !cs->lastMeasure() || state != Transport::STOP || _driver->getState() != Transport::STOP
+      if (!preRollEnabled || !_driver || !cs || !cs->lastMeasure() || state != Transport::STOP || _driver->getState() != Transport::STOP
           || cs->playMode() != PlayMode::SYNTHESIZER || mscore->countIn() || preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT))
             return;
       // Reading the loop position here must not change the selection or locators.

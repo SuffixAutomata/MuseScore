@@ -23,6 +23,7 @@
 
 #include "fluid.h"
 #include "gen.h"
+#include "audio/midi/prerollfade.h"
 
 namespace FluidS {
 
@@ -68,6 +69,7 @@ class Voice
       static float sinc_table7[FLUID_INTERP_MAX][7];
 
       Fluid* _fluid;
+      Ms::PreRollFade preRollFade;
       double _noteTuning;             // +/- in midicent
 
       //keeps number of frames that are now in cache
@@ -225,6 +227,7 @@ public:
       Voice(Fluid*);
       Channel* get_channel() const    { return channel; }
       void voice_start();
+      void fadeInPreRoll() { preRollFade.start(); }
       void off();
       void resetForReuse();
       void init(Sample*, Channel*, int key, int vel, unsigned id, double tuning);

@@ -545,6 +545,7 @@ void MuseScore::preferencesChanged(bool fromWorkspace, bool changeUI)
       getAction("follow")->setChecked(preferences.getBool(PREF_APP_PLAYBACK_FOLLOWSONG));
       getAction("playback-highlight")->setChecked(preferences.getBool(PREF_APP_PLAYBACK_HIGHLIGHT));
       getAction("countin")->setChecked(preferences.getBool(PREF_APP_PLAYBACK_COUNTIN));
+      getAction("playback-preroll")->setChecked(preferences.getBool(PREF_APP_PLAYBACK_PREROLL));
       getAction("midi-on")->setChecked(preferences.getBool(PREF_IO_MIDI_ENABLEINPUT));
       getAction("toggle-statusbar")->setChecked(preferences.getBool(PREF_UI_APP_SHOWSTATUSBAR));
       getAction("show-tours")->setChecked(preferences.getBool(PREF_UI_APP_STARTUP_SHOWTOURS));
@@ -1554,6 +1555,7 @@ MuseScore::MuseScore()
       metronomeAction = getAction("metronome");
       playbackHighlightAction = getAction("playback-highlight");
       countInAction   = getAction("countin");
+      getAction("playback-preroll")->setChecked(preferences.getBool(PREF_APP_PLAYBACK_PREROLL));
       panAction       = getAction("pan");
 
       _statusBar = new QStatusBar;
@@ -7247,6 +7249,13 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
             preferences.setPreference(PREF_APP_PLAYBACK_HIGHLIGHT, a->isChecked());
       else if (cmd == "countin")
             preferences.setPreference(PREF_APP_PLAYBACK_COUNTIN, a->isChecked());
+      else if (cmd == "playback-preroll") {
+            const bool enabled = a->isChecked();
+            preferences.setPreference(PREF_APP_PLAYBACK_PREROLL, enabled);
+            if (seq)
+                  seq->setPreRollEnabled(enabled);
+            showMessage(enabled ? tr("Playback pre-roll on") : tr("Playback pre-roll off"), 2000);
+            }
       else if (cmd == "split-h")
             splitWindow(true);
       else if (cmd == "split-v")

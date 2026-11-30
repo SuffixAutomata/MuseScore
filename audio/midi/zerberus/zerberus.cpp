@@ -126,8 +126,11 @@ bool Zerberus::beginPreRoll(bool restart)
 void Zerberus::endPreRoll(bool promote)
       {
       renderingPreRoll = false;
-      if (promote)
+      if (promote) {
+            for (Voice* voice = activeVoices; voice; voice = voice->next())
+                  voice->fadeInPreRoll();
             spareValid = false;
+            }
       else
             swapVoiceState();
       preRollMutex.unlock();

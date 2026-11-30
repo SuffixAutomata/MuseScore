@@ -173,6 +173,7 @@ class Seq : public QObject, public Sequencer {
       bool allowBackgroundRendering = false; // should be set to true only when playing, so no
                                              // score changes are possible.
       QTimer preRollTimer;
+      std::atomic<bool> preRollEnabled { false };
       QByteArray predictedSettings;
       int predictedTarget = -1;                     // GUI thread
       std::atomic<int> preRollGeneration { 1 };
@@ -448,6 +449,7 @@ class Seq : public QObject, public Sequencer {
       unsigned getCurrentMillisecondTimestampWithLatency(unsigned framePos) const;
 
       void preferencesChanged();
+      void setPreRollEnabled(bool enabled);
       };
 
 extern Seq* seq;
