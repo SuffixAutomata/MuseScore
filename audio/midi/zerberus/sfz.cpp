@@ -208,7 +208,6 @@ void SfzRegion::setZone(Zone* z) const
       z->ampegVel2Release  = ampeg_vel2release * 1000;
       z->seqPos       = seq_position - 1;
       z->seqLen       = seq_length - 1;
-      z->seq          = 0;
       z->trigger      = trigger;
       z->loopMode     = loop_mode;
       z->tune         = tune + transpose * 100;

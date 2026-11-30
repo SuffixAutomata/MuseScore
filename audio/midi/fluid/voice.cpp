@@ -145,6 +145,9 @@ void Voice::init(Sample* _sample, Channel* _channel, int _key, int _vel,
       // the 'working memory' of the voice (position in envelopes, history
       // of IIR filters, position in sample etc) is initialized.
 
+      // The final interpolation block can leave cached samples after off().
+      // A reused voice must start with the new attack.
+      _cachedFrames = _initialCacheFrames = 0;
       id             = _id;
       _noteTuning    = tuning;
       chan           = _channel->getNum();
@@ -1549,13 +1552,18 @@ void Voice::kill_excl()
 
 void Voice::off()
       {
+      resetForReuse();
+      _fluid->freeVoice(this);
+      }
+
+void Voice::resetForReuse()
+      {
       chan           = NO_CHANNEL;
       volenv_section = FLUID_VOICE_ENVFINISHED;
       volenv_count   = 0;
       modenv_section = FLUID_VOICE_ENVFINISHED;
       modenv_count   = 0;
       status         = FLUID_VOICE_OFF;
-      _fluid->freeVoice(this);
       _cachedFrames = 0;
       _initialCacheFrames = 0;
       }

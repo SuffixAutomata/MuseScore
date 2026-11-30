@@ -56,7 +56,6 @@ enum class FilterType : char {
 struct Zone {
       Sample* sample = 0;
       long long offset  = 0; //[0, 4294967295]
-      int  seq     = 0;
       int seqLen   = 0;
       int seqPos   = 0;
 
@@ -108,7 +107,6 @@ struct Zone {
       double hiRand = 1.0;
 
       std::map<int, double> gainOnCC;
-      double ccGain = 1.0;
 
       int onLocc[128];
       int onHicc[128];

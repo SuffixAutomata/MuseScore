@@ -106,8 +106,11 @@ void Fluid::init(float sampleRate)
       fromkey_portamento = Channel::INVALID_NOTE;
       lastNote = Channel::INVALID_NOTE;
 
-      for (int i = 0; i < 512; i++)
+      clearSpareVoices();
+      for (int i = 0; i < 512; ++i)
             freeVoices.append(new Voice(this));
+      while (spareFreeVoices.size() < 512)
+            spareFreeVoices.append(new Voice(this));
       }
 
 //---------------------------------------------------------
@@ -118,12 +121,78 @@ Fluid::~Fluid()
       {
       _state = FLUID_SYNTH_STOPPED;
       _globalTerminate = true;
-      while (!mutex.tryLock()) {}
+      QMutexLocker locker(&mutex);
+      qDeleteAll(spareActiveVoices);
+      qDeleteAll(spareFreeVoices);
+      qDeleteAll(spareChannels);
       qDeleteAll(activeVoices);
       qDeleteAll(freeVoices);
       qDeleteAll(sfonts);
       qDeleteAll(channel);
       qDeleteAll(patches);
+      }
+
+Preset* Fluid::preparePreset(Preset* preset)
+      {
+      if (preset && renderingPreRoll && !preset->samplesLoaded) {
+            // Speculation must never perform disk I/O on the audio callback.
+            spareValid = false;
+            return nullptr;
+            }
+      if (preset && !renderingPreRoll)
+            preset->loadSamples();
+      return preset;
+      }
+
+void Fluid::swapVoiceState()
+      {
+      activeVoices.swap(spareActiveVoices);
+      freeVoices.swap(spareFreeVoices);
+      channel.swap(spareChannels);
+      std::swap(noteid, spareNoteId);
+      std::swap(fromkey_portamento, spareFromKey);
+      std::swap(lastNote, spareLastNote);
+      }
+
+void Fluid::clearSpareVoices()
+      {
+      for (Voice* voice : qAsConst(spareActiveVoices)) {
+            voice->resetForReuse();
+            spareFreeVoices.append(voice);
+            }
+      spareActiveVoices.clear();
+      qDeleteAll(spareChannels);
+      spareChannels.clear();
+      spareNoteId = 0;
+      spareFromKey = spareLastNote = Channel::INVALID_NOTE;
+      spareValid = false;
+      }
+
+bool Fluid::beginPreRoll(bool restart)
+      {
+      if (!preRollMutex.tryLock())
+            return false;
+      if (restart) {
+            clearSpareVoices();
+            spareValid = true;
+            }
+      if (!spareValid) {
+            preRollMutex.unlock();
+            return false;
+            }
+      renderingPreRoll = true;
+      swapVoiceState();
+      return true;
+      }
+
+void Fluid::endPreRoll(bool promote)
+      {
+      renderingPreRoll = false;
+      if (promote)
+            spareValid = false;
+      else
+            swapVoiceState();
+      preRollMutex.unlock();
       }
 
 //---------------------------------------------------------
@@ -258,7 +327,9 @@ void Fluid::allNotesOff(int chan)
 
 void Fluid::allSoundsOff(int chan)
       {
-      for(Voice* v : qAsConst(activeVoices)) {
+      // off() removes the voice from activeVoices.
+      for (int i = activeVoices.size() - 1; i >= 0; --i) {
+            Voice* v = activeVoices.at(i);
             if (chan == -1 || v->chan == chan)
                   v->off();
             }
@@ -273,8 +344,7 @@ void Fluid::allSoundsOff(int chan)
 
 void Fluid::system_reset()
       {
-      for(Voice* v : qAsConst(activeVoices))
-            v->off();
+      allSoundsOff(-1);
       for(Channel* c : qAsConst(channel))
             c->reset();
       }
@@ -457,9 +527,9 @@ void Fluid::update_presets()
 void Fluid::process(unsigned len, float* out, float* effect1, float* effect2)
       {
       if (mutex.tryLock()) {
-            //we have to copy voices array for proper output sound processing in for loop
-            auto tempVoices = activeVoices;
-            for (Voice* v : tempVoices)
+            // A voice can remove itself during write(). The snapshot shares storage until that happens.
+            const auto voices = activeVoices;
+            for (Voice* v : voices)
                   v->write(len, out, effect1, effect2);
             mutex.unlock();
             }
@@ -691,13 +761,14 @@ bool Fluid::loadSoundFonts(const QStringList& sl)
             qDebug("Fluid:loadSoundFonts: already loaded");
             return true;
             }
+      QMutexLocker voiceState(&preRollMutex);
+      clearSpareVoices();
       QMutexLocker locker(&mutex);
-      for(Voice* v : qAsConst(activeVoices))
-            v->off();
+      allSoundsOff(-1);
       for(Channel* c : qAsConst(channel))
             c->reset();
-      for (SFont* sf : qAsConst(sfonts))
-            sfunload(sf->id());
+      while (!sfonts.isEmpty())
+            sfunload(sfonts.back()->id());
       locker.unlock();
       bool ok = true;
 
@@ -738,6 +809,8 @@ bool Fluid::loadSoundFonts(const QStringList& sl)
 
 bool Fluid::addSoundFont(const QString& s)
       {
+      QMutexLocker voiceState(&preRollMutex);
+      clearSpareVoices();
       QMutexLocker locker(&mutex);
       bool rv = (sfload(s) == -1) ? false : true;
       return rv;
@@ -750,9 +823,10 @@ bool Fluid::addSoundFont(const QString& s)
 
 bool Fluid::removeSoundFont(const QString& s)
       {
+      QMutexLocker voiceState(&preRollMutex);
+      clearSpareVoices();
       QMutexLocker locker(&mutex);
-      for(Voice* v : qAsConst(activeVoices))
-            v->off();
+      allSoundsOff(-1);
       SFont* sf = get_sfont_by_name(s);
       if (!sf)
             return false;

@@ -148,6 +148,7 @@ class Voice {
       Trigger trigger;
 
       const Zone* z;
+      const double* ccGain = nullptr;
 
    public:
       Voice(Zerberus*);

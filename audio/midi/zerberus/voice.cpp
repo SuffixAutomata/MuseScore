@@ -86,6 +86,7 @@ void Voice::init()
 
 void Voice::start(Channel* c, int key, int v, const Zone* zone, double durSinceNoteOn)
       {
+      ccGain = zone->gainOnCC.empty() ? nullptr : &_zerberus->zoneState(zone).ccGain;
       z = zone;
       _state    = VoiceState::ATTACK;
       //_state    = VoiceState::PLAYING;
@@ -218,8 +219,9 @@ void Voice::process(int frames, float* p)
 
       const float opcodePanLeftGain = 1.f - std::fmax(0.0f, z->pan / 100.0); //[0, 1]
       const float opcodePanRightGain = 1.f + std::fmin(0.0f, z->pan / 100.0); //[0, 1]
-      const float leftChannelVol = gain * z->ccGain * _channel->panLeftGain() * opcodePanLeftGain;
-      const float rightChannelVol = gain * z->ccGain * _channel->panRightGain() * opcodePanRightGain;
+      const float volume = gain * (ccGain ? *ccGain : 1.0);
+      const float leftChannelVol = volume * _channel->panLeftGain() * opcodePanLeftGain;
+      const float rightChannelVol = volume * _channel->panRightGain() * opcodePanRightGain;
       if (audioChan == 1) {
             while (frames--) {
 

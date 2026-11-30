@@ -173,6 +173,7 @@ void Preset::loadSamples()
                   }
             }
 
+      samplesLoaded = true;
       if (locked)
             sfont->synth->mutex.unlock();
       }

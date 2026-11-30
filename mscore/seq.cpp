@@ -192,6 +192,9 @@ Seq::Seq()
       peakTimer[0]       = 0;
       peakTimer[1]       = 0;
 
+      preRollTimer.setSingleShot(true);
+      connect(&preRollTimer, &QTimer::timeout, this, &Seq::preparePreRoll);
+
       heartBeatTimer = new QTimer(this);
       connect(heartBeatTimer, SIGNAL(timeout()), this, SLOT(heartBeatTimeout()));
 
@@ -242,6 +245,10 @@ Seq::Seq()
       prevTempo = 0;
       connect(this, SIGNAL(timeSigChanged()),this,SLOT(handleTimeSigTempoChanged()));
       connect(this, SIGNAL(tempoChanged()),this,SLOT(handleTimeSigTempoChanged()));
+      connect(this, &Seq::tempoChanged, this, [this] {
+            if (state == Transport::STOP)
+                  invalidatePreRoll();
+            }, Qt::QueuedConnection);
 
       initialMillisecondTimestampWithLatency = 0;
       }
@@ -270,8 +277,10 @@ void Seq::setScoreView(ScoreView* v)
             stopWait();
             }
       cv = v;
-      if (cs)
+      if (cs) {
+            disconnect(cs, &Score::posChanged, this, nullptr);
             disconnect(cs, SIGNAL(playlistChanged()), this, SLOT(setPlaylistChanged()));
+            }
       cs = cv ? cv->score()->masterScore() : 0;
       midi = MidiRenderer(cs);
       midi.setMinChunkSize(10);
@@ -279,10 +288,14 @@ void Seq::setScoreView(ScoreView* v)
       if (!heartBeatTimer->isActive())
             heartBeatTimer->start(20);    // msec
 
-      playlistChanged = true;
+      setPlaylistChanged();
       _synti->reset();
       if (cs) {
             initInstruments();
+            connect(cs, &Score::posChanged, this, [this](POS pos, unsigned) {
+                  if (state == Transport::STOP && (pos == POS::CURRENT || pos == POS::LEFT))
+                        preRollTimer.start(0);
+                  });
             connect(cs, SIGNAL(playlistChanged()), this, SLOT(setPlaylistChanged()));
             }
       }
@@ -409,6 +422,27 @@ bool Seq::canStart()
       return (!events.empty() && endUTick != 0);
       }
 
+// Some mixer and staff voice changes affect playback without editing the playlist.
+static QByteArray preRollSettings(MasterScore& score, const MasterSynthesizer& synth)
+      {
+      QByteArray settings;
+      QDataStream out(&settings, QIODevice::WriteOnly);
+      out << synth.masterTuning() << MScore::sampleRate << score.tempomap()->relTempo() << quint32(score.midiMapping().size());
+      for (const auto& mapping : score.midiMapping()) {
+            const Channel* ch = mapping.articulation();
+            out << ch->channel() << ch->synti() << ch->mute() << ch->soloMute();
+            const auto& init = ch->initList();
+            out << quint32(init.size());
+            for (const auto& e : init)
+                  out << e.type() << quint8(e.dataA()) << quint8(e.dataB());
+            }
+      for (const Staff* staff : score.staves()) {
+            for (int voice = 0; voice < VOICES; ++voice)
+                  out << staff->playbackVoice(voice);
+            }
+      return settings;
+      }
+
 //---------------------------------------------------------
 //   start
 //    called from gui thread
@@ -424,7 +458,34 @@ void Seq::start()
       mscore->moveControlCursor();
 
       allowBackgroundRendering = true;
-      collectEvents(getPlayStartUtick());
+      const int target = getPlayStartUtick();
+      const bool localStart = state == Transport::STOP && target > 0
+            && cs->playMode() == PlayMode::SYNTHESIZER && !mscore->countIn()
+            && !preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT);
+      const int generation = preRollGeneration.load();
+      const bool ready = readyGeneration.load() == generation;
+      const int prepared = localStart && predictedTarget == target && ready
+            && predictedSettings == preRollSettings(*cs, *_synti)
+            ? generation : 0;
+      if (preRollLog().isDebugEnabled()) {
+            const auto tick = Fraction::fromTicks(cs->repeatList().utick2tick(target));
+            const Measure* measure = cs->tick2measure(tick);
+            const char* decision = prepared ? "using ready prediction"
+                  : !localStart ? "pre-roll disabled for this start"
+                  : predictedTarget != target ? "no prediction for this position"
+                  : !ready ? "prediction not ready"
+                  : "playback settings changed";
+            qCDebug(preRollLog, "Play bar %d tick %d prediction %d: %s", measure ? measure->no() + 1 : 0,
+                    target, generation, decision);
+            }
+      // Decide at the keypress. A job that finishes later cannot join this start.
+      if (!prepared)
+            ++preRollGeneration;
+      predictedTarget = -1;
+      preRollTimer.stop();
+      if (localStart)
+            noteTimer->stop();
+      collectEvents(target);
       if (cs->playMode() == PlayMode::AUDIO) {
             if (!oggInit) {
                   vorbisData.pos  = 0;
@@ -438,7 +499,7 @@ void Seq::start()
             }
 
       if (!preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) || (preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) && state == Transport::STOP))
-            seek(getPlayStartUtick());
+            seek(target, prepared);
 
       if (preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) && mscore->countIn() && state == Transport::STOP) {
             // Ready to start playing count in, switching to fake transport
@@ -675,27 +736,14 @@ void Seq::seqMessage(int msg, int arg)
 
 void Seq::playEvent(const NPlayEvent& event, unsigned framePos)
       {
-      int type = event.type();
+      const bool playedNote = dispatchPlaybackEvent(event, [&](const NPlayEvent& e) { putEvent(e, framePos); });
       PianoTools* piano = mscore->pianoTools();
-      if (type == ME_NOTEON) {
-            if (!event.isMuted()) {
-                  if (event.discard()) { // ignore noteoff but restrike noteon
-                        if (event.velo() > 0)
-                              putEvent(NPlayEvent(ME_NOTEON, event.channel(), event.pitch(), 0) ,framePos);
-                        else
-                              return;
-                        }
-                  putEvent(event, framePos);
-                  if (piano && piano->isVisible()) {
-                        if (event.velo() > 0)
-                              piano->pressPlaybackPitch(event.pitch());
-                        else // Note-offs are synthesized as ME_NOTEON with 0 velocity
-                              piano->releasePlaybackPitch(event.pitch());
-                        }
-                  }
+      if (playedNote && piano && piano->isVisible()) {
+            if (event.velo())
+                  piano->pressPlaybackPitch(event.pitch());
+            else
+                  piano->releasePlaybackPitch(event.pitch());
             }
-      else if (type == ME_CONTROLLER || type == ME_PITCHBEND || type == ME_AFTERTOUCH || type == ME_POLYAFTER)
-            putEvent(event, framePos);
       }
 
 //---------------------------------------------------------
@@ -756,6 +804,7 @@ void Seq::processMessages()
                         break;
                   case SeqMsgId::SEEK:
                         setPos(msg.intVal);
+                        preRollForStart = msg.intVal2;
                         loopSeekPending = false;
                         break;
                   case SeqMsgId::ALL_NOTE_OFF:
@@ -765,8 +814,10 @@ void Seq::processMessages()
                         // PianoTools here returns the playback pitches by-value
                         // to ensure no discrepancy while erasing items from
                         // the _pressedPlaybackPitches container
-                        for (int pressedPitch : piano->pressedPlaybackPitches())
-                              piano->releasePlaybackPitch(pressedPitch);
+                        if (piano) {
+                              for (int pitch : piano->pressedPlaybackPitches())
+                                    piano->releasePlaybackPitch(pitch);
+                              }
                         }
                         break;
                   case SeqMsgId::INDEPENDENT_METRONOME_ENABLED:
@@ -1117,6 +1168,9 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
       {
       unsigned framesRemain = framesPerPeriod; // the number of frames remaining to be processed by this call to Seq::process
       Transport driverState = _driver->getState();
+      QElapsedTimer idleCallback;
+      if (driverState == Transport::STOP)
+            idleCallback.start();
       // Checking for the reposition from JACK Transport
       _driver->checkTransportSeek(playFrame, framesRemain, inCountIn);
 
@@ -1162,6 +1216,7 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
             // Got a message from JACK Transport panel: Stop
             else if (state == Transport::PLAY && driverState == Transport::STOP) {
                   state = Transport::STOP;
+                  preRollForStart = 0;
                   loopSeekPending = false;
                   // Muting all notes
                   stopNotes(-1, true);
@@ -1198,6 +1253,22 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
       if (state == Transport::PLAY) {
             if (!cs)
                   return;
+
+            // Process the seek and its note-offs before switching voice banks.
+            // Both a hit and a miss render ordinary score events in this callback.
+            if (preRollForStart) {
+                  const bool current = preRollForStart == audioGeneration && preRollForStart == preRollGeneration.load();
+                  const bool activated = current && audioPreRoll.activate();
+                  if (preRollLog().isDebugEnabled()) {
+                        const int generation = preRollForStart;
+                        QTimer::singleShot(0, this, [generation, current, activated] {
+                              qCDebug(preRollLog, "prediction %d: %s", generation, activated ? "applied" :
+                                      current ? "sampler unavailable at start" : "invalidated before start");
+                              });
+                        }
+                  preRollForStart = 0;
+                  readyGeneration = 0;
+                  }
 
             // if currently in count-in, these pointers will reference data in the count-in
             EventMap::const_iterator* pPlayPos   = &playPos;
@@ -1415,6 +1486,8 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
 
                   independentMetronome(framesRemain, p);
                   }
+            if (idleCallback.isValid() && idleCallback.nsecsElapsed() < qint64(framesPerPeriod) * 500000000 / MScore::sampleRate)
+                  renderIdlePreRoll(framesPerPeriod);
             }
 
       //
@@ -1523,9 +1596,16 @@ void Seq::updateEventsEnd()
 
 void Seq::collectEvents(int utick)
       {
+      collectEventRange(utick, utick + minUtickBufferSize, false);
+      }
+
+// An idle prediction yields to input between uncached MIDI chunks. Return
+// false when another GUI turn is needed to finish the requested range.
+bool Seq::collectEventRange(int first, int end, bool singleChunk)
+      {
       //do not collect even while playing
       if (state == Transport::PLAY && playlistChanged)
-            return;
+            return true;
 
       mutex.lock();
 
@@ -1543,13 +1623,18 @@ void Seq::collectEvents(int utick)
             renderEvents.clear();
             }
 
-      int unrenderedUtick = renderEventsStatus.occupiedRangeEnd(utick);
-      while (unrenderedUtick - utick < minUtickBufferSize) {
-            const MidiRenderer::Chunk chunk = midi.getChunkAt(unrenderedUtick);
+      int next = renderEventsStatus.occupiedRangeEnd(first);
+      bool finished = true;
+      while (next < end) {
+            const MidiRenderer::Chunk chunk = midi.getChunkAt(next);
             if (!chunk)
                   break;
             renderChunk(chunk, &events);
-            unrenderedUtick = renderEventsStatus.occupiedRangeEnd(utick);
+            next = renderEventsStatus.occupiedRangeEnd(first);
+            if (singleChunk && next < end) {
+                  finished = false;
+                  break;
+                  }
             }
 
       updateEventsEnd();
@@ -1562,6 +1647,7 @@ void Seq::collectEvents(int utick)
             playPos = mscore->loop() ? events.find(cs->loopInTick().ticks()) : events.cbegin();
       playlistChanged = false;
       mutex.unlock();
+      return finished;
       }
 
 //---------------------------------------------------------
@@ -1597,6 +1683,83 @@ void Seq::ensureBufferAsync(int utick)
             }
       }
 
+void Seq::setMasterSynthesizer(MasterSynthesizer* synth)
+      {
+      _synti = synth;
+      connect(synth, &MasterSynthesizer::soundFontChanged, this, &Seq::invalidatePreRoll);
+      }
+
+void Seq::invalidatePreRoll()
+      {
+      ++preRollGeneration;
+      predictedTarget = -1;
+      preRollTimer.start(0);
+      }
+
+void Seq::preparePreRoll()
+      {
+      if (!_driver || !cs || !cs->lastMeasure() || state != Transport::STOP || _driver->getState() != Transport::STOP
+          || cs->playMode() != PlayMode::SYNTHESIZER || mscore->countIn() || preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT))
+            return;
+      // Reading the loop position here must not change the selection or locators.
+      const int tick = (mscore->loop() ? cs->loopInTick() : cs->playPos()).ticks();
+      const int target = cs->repeatList().tick2utick(tick);
+      const auto settings = preRollSettings(*cs, *_synti);
+      if (target == predictedTarget && settings == predictedSettings) {
+            // Once the history is available, also prime the normal start buffer,
+            // one MIDI chunk per turn so a keypress can take priority.
+            if (target > 0 && !collectEventRange(target, target + minUtickBufferSize, true))
+                  preRollTimer.start(0);
+            return;
+            }
+      predictedTarget = target;
+      predictedSettings = settings;
+      const int generation = ++preRollGeneration;
+      if (target <= 0)
+            return;
+      if (!collectEventRange(PlaybackPreRoll::firstUtick(*cs, target), target, true)) {
+            predictedTarget = -1;
+            preRollTimer.start(0);
+            return;
+            }
+      preRollTimer.start(0);
+      PlaybackPreRoll plan;
+      if (!plan.prepare(*cs, midi, events, *_synti, target) || preRollGeneration.load() != generation)
+            return;
+      qCDebug(preRollLog, "tick %d queued as prediction %d", target, generation);
+      QMutexLocker locker(&preRollMutex);
+      pendingPreRoll = std::move(plan);
+      pendingGeneration = generation;
+      }
+
+void Seq::renderIdlePreRoll(unsigned framesPerPeriod)
+      {
+      const int generation = preRollGeneration.load();
+      if (audioGeneration != generation && pendingGeneration.load() == generation) {
+            if (!preRollMutex.tryLock())
+                  return;
+            if (pendingGeneration == generation) {
+                  std::swap(audioPreRoll, pendingPreRoll);
+                  audioGeneration = generation;
+                  renderingPreRoll = true;
+                  }
+            preRollMutex.unlock();
+            }
+      if (audioGeneration == generation && renderingPreRoll && audioPreRoll.render(framesPerPeriod)) {
+            renderingPreRoll = false;
+            if (audioPreRoll.isReady())
+                  readyGeneration = generation;
+            if (preRollLog().isDebugEnabled()) {
+                  const char* result = audioPreRoll.isReady() ? "ready"
+                        : audioPreRoll.reachedTimeLimit() ? "time budget exhausted" : "sampler unavailable";
+                  const double ms = audioPreRoll.elapsedMs();
+                  QTimer::singleShot(0, this, [generation, result, ms] {
+                        qCDebug(preRollLog, "prediction %d: %s after %.2f ms of synth work", generation, result, ms);
+                        });
+                  }
+            }
+      }
+
 //---------------------------------------------------------
 //   getCurTick
 //---------------------------------------------------------
@@ -1613,6 +1776,7 @@ int Seq::getCurTick()
 
 void Seq::setRelTempo(double relTempo)
       {
+      invalidatePreRoll();
       guiToSeq(SeqMsg(SeqMsgId::TEMPO_CHANGE, relTempo));
       }
 
@@ -1626,6 +1790,7 @@ void Seq::setPos(int utick)
       {
       if (cs == 0)
             return;
+      preRollForStart = 0;
       stopNotes(-1, true);
 
       int ucur;
@@ -1688,6 +1853,11 @@ void Seq::seekCommon(int utick)
 
 void Seq::seek(int utick)
       {
+      seek(utick, 0);
+      }
+
+void Seq::seek(int utick, int preparedGeneration)
+      {
       if (preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT)) {
             if (utick > endUTick)
                   utick = 0;
@@ -1703,7 +1873,7 @@ void Seq::seek(int utick)
             mscore->currentScoreView()->moveCursor(seg->tick());
       cs->setPlayPos(Fraction::fromTicks(t));
       cs->update();
-      guiToSeq(SeqMsg(SeqMsgId::SEEK, utick));
+      guiToSeq(SeqMsg(SeqMsgId::SEEK, utick, preparedGeneration));
       }
 
 //---------------------------------------------------------

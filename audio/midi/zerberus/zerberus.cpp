@@ -37,7 +37,7 @@ Ms::Synthesizer* createZerberus()
 //---------------------------------------------------------
 
 Zerberus::Zerberus()
-   : Synthesizer()
+   : Synthesizer(), _channel(MAX_CHANNELS), spareChannels(MAX_CHANNELS)
       {
       if (!initialized) {
             initialized = true;
@@ -45,8 +45,11 @@ Zerberus::Zerberus()
             }
       
       freeVoices.init(this);
-      for (int i = 0; i < MAX_CHANNELS; ++i)
+      spareFreeVoices.init(this);
+      for (int i = 0; i < MAX_CHANNELS; ++i) {
             _channel[i] = new Channel(this, i);
+            spareChannels[i] = new Channel(this, i);
+            }
       busy = true;      // no sf loaded yet
       }
 
@@ -72,8 +75,62 @@ Zerberus::~Zerberus()
             }
       for (Channel* c : _channel)
             delete c;
+      for (Channel* c : spareChannels)
+            delete c;
       
       qDeleteAll(patches);
+      }
+
+void Zerberus::swapVoiceState()
+      {
+      _channel.swap(spareChannels);
+      std::swap(activeVoices, spareActiveVoices);
+      freeVoices.swap(spareFreeVoices);
+      zoneStates.swap(spareZoneStates);
+      }
+
+void Zerberus::clearSpareVoices()
+      {
+      while (spareActiveVoices) {
+            Voice* voice = spareActiveVoices;
+            spareActiveVoices = voice->next();
+            voice->off();
+            spareFreeVoices.push(voice);
+            }
+      spareValid = false;
+      }
+
+bool Zerberus::beginPreRoll(bool restart)
+      {
+      if (!preRollMutex.tryLock())
+            return false;
+      if (restart) {
+            clearSpareVoices();
+            spareZoneStates.clear();
+            for (int i = 0; i < MAX_CHANNELS; ++i) {
+                  *spareChannels[i] = Channel(this, i);
+                  if (!instruments.empty())
+                        spareChannels[i]->setInstrument(instruments.front());
+                  }
+            spareValid = true;
+            }
+      if (!spareValid) {
+            preRollMutex.unlock();
+            return false;
+            }
+      renderingPreRoll = true;
+      swapVoiceState();
+      return true;
+      }
+
+void Zerberus::endPreRoll(bool promote)
+      {
+      renderingPreRoll = false;
+      if (promote)
+            spareValid = false;
+      else
+            swapVoiceState();
+      preRollMutex.unlock();
       }
 
 //---------------------------------------------------------
@@ -93,7 +150,8 @@ void Zerberus::programChange(int channel, int program)
 void Zerberus::trigger(Channel* channel, int key, int velo, Trigger trigger, int cc, int ccVal, double durSinceNoteOn)
       {
       ZInstrument* i = channel->instrument();
-      double random = (double) rand() / (double) RAND_MAX;
+      const double random = renderingPreRoll ? std::generate_canonical<double, 24>(preRollRandom)
+                                             : double(rand()) / RAND_MAX;
       for (Zone* z : i->zones()) {
             if (z->match(channel, key, velo, trigger, random, cc, ccVal)) {
                   //
@@ -266,7 +324,21 @@ void Zerberus::updatePatchList()
 
 void Zerberus::allSoundsOff(int channel)
       {
-      allNotesOff(channel);
+      Voice* previous = nullptr;
+      for (Voice* v = activeVoices; v;) {
+            Voice* next = v->next();
+            if (channel == -1 || v->channel()->idx() == channel) {
+                  v->off();
+                  if (previous)
+                        previous->setNext(next);
+                  else
+                        activeVoices = next;
+                  freeVoices.push(v);
+                  }
+            else
+                  previous = v;
+            v = next;
+            }
       }
 
 //---------------------------------------------------------
@@ -289,6 +361,8 @@ void Zerberus::allNotesOff(int channel)
 
 bool Zerberus::loadSoundFonts(const QStringList& sl)
       {
+      QMutexLocker voiceState(&preRollMutex);
+      clearSpareVoices();
       for (const QString& s : sl) {
             if (!loadInstrument(s))
                   return false;
@@ -342,6 +416,8 @@ std::vector<Ms::SoundFontInfo> Zerberus::soundFontsInfo() const
 
 bool Zerberus::addSoundFont(const QString& s)
       {
+      QMutexLocker voiceState(&preRollMutex);
+      clearSpareVoices();
       QMutexLocker locker(&mutex);
       bool res = loadInstrument(s);
       updatePatchList();
@@ -354,6 +430,8 @@ bool Zerberus::addSoundFont(const QString& s)
 
 bool Zerberus::removeSoundFont(const QString& s)
       {
+      QMutexLocker voiceState(&preRollMutex);
+      clearSpareVoices();
       for (ZInstrument* i : instruments) {
             if (i->path() == s) {
                   auto it = find(instruments.begin(), instruments.end(), i);
@@ -361,8 +439,10 @@ bool Zerberus::removeSoundFont(const QString& s)
                         return false;
                   instruments.erase(it);
                   for (int k = 0; k < MAX_CHANNELS; ++k) {
-                        if (_channel[k]->instrument() == i)
+                        if (_channel[k]->instrument() == i) {
+                              allSoundsOff(k);
                               _channel[k]->setInstrument(0);
+                              }
                         }
                   if (!instruments.empty()) {
                         for (int ii = 0; ii < MAX_CHANNELS; ++ii) {
@@ -370,6 +450,8 @@ bool Zerberus::removeSoundFont(const QString& s)
                                     _channel[ii]->setInstrument(instruments.front());
                               }
                         }
+                  for (const Zone* zone : i->zones())
+                        zoneStates.erase(zone);
                   i->setRefCount(i->refCount() - 1);
                   if (i->refCount() <= 0) {
                         auto it1 = find(globalInstruments.begin(), globalInstruments.end(), i);

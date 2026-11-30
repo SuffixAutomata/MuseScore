@@ -226,6 +226,7 @@ public:
       Channel* get_channel() const    { return channel; }
       void voice_start();
       void off();
+      void resetForReuse();
       void init(Sample*, Channel*, int key, int vel, unsigned id, double tuning);
       void gen_incr(int i, float val);
       void gen_set(int i, float val);

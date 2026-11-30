@@ -77,6 +77,13 @@ class Synthesizer {
       bool active() const             { return _active; }
       void setActive(bool val = true) { _active = val;  }
 
+      // While stopped, the audio thread can temporarily render a second set of
+      // voices against the same instruments. A successful begin must be paired
+      // with end. Only a completed prediction is promoted to audible playback.
+      virtual bool supportsPreRoll() const { return false; }
+      virtual bool beginPreRoll(bool /*restart*/) { return false; }
+      virtual void endPreRoll(bool /*promote*/) {}
+
       virtual void allSoundsOff(int /*channel*/) {}
       virtual void allNotesOff(int /*channel*/) {}
 

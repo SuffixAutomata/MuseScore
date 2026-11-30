@@ -17,6 +17,9 @@
 #include <QtTest/QtTest>
 
 #include "audio/exports/exportmidi.h"
+#include "audio/midi/fluid/fluid.h"
+#include "audio/midi/msynthesizer.h"
+#include "mscore/playbackpreroll.h"
 
 #include "libmscore/chord.h"
 #include "libmscore/durationtype.h"
@@ -85,6 +88,7 @@ class TestMidi : public QObject, public MTest
       void midiTimeStretchFermataTempoEditContinuousView();
       void midiSingleNoteDynamics();
       void sustainOnSeekAfterEdit();
+      void playbackPreRoll();
       };
 
 //---------------------------------------------------------
@@ -537,6 +541,131 @@ void TestMidi::midiSingleNoteDynamics()
       testMidiExport(score, writeFile, reference);
 
       delete score;
+      }
+
+//---------------------------------------------------------
+//   playbackPreRoll
+//---------------------------------------------------------
+
+void TestMidi::playbackPreRoll()
+      {
+      std::unique_ptr<MasterScore> score(readScore(DIR + "testMetronomeSimple.mscx"));
+      QVERIFY(score);
+      MidiRenderer midi(score.get());
+      midi.getChunkAt(0);
+      MasterSynthesizer synth;
+      synth.setSampleRate(MScore::sampleRate);
+      auto fluid = new FluidS::Fluid;
+      fluid->init(MScore::sampleRate);
+      synth.registerSynthesizer(fluid);
+      QVERIFY(fluid->addSoundFont(root + "/../share/sound/FluidR3Mono_GM.sf3"));
+      for (const auto& e : score->midiMapping(0)->articulation()->initList()) {
+            if (e.type() != ME_INVALID)
+                  synth.play(NPlayEvent(e), 0);
+            }
+
+      // Compare a held key and a released, pedaled key to continuous audio.
+      // A loud attack exactly on the cursor belongs to ordinary playback.
+      const int target = DIVISION * 2;
+      EventMap events;
+      events.emplace(0, NPlayEvent(ME_NOTEON, 0, 48, 90));
+      events.emplace(0, NPlayEvent(ME_NOTEON, 0, 64, 80));
+      events.emplace(1, NPlayEvent(ME_CONTROLLER, 0, CTRL_SUSTAIN, 127));
+      events.emplace(DIVISION, NPlayEvent(ME_NOTEON, 0, 48, 0));
+      events.emplace(target, NPlayEvent(ME_NOTEON, 0, 88, 127));
+
+      int frame = 0;
+      for (const auto& entry : events) {
+            const int next = int(score->utick2utime(entry.first) * MScore::sampleRate);
+            while (frame < next) {
+                  float discard[256] {};
+                  const int frames = std::min(128, next - frame);
+                  synth.process(frames, discard);
+                  frame += frames;
+                  }
+            if (entry.first != target)
+                  synth.play(entry.second, 0);
+            }
+      float expected[256] {};
+      synth.process(128, expected);
+
+      PlaybackPreRoll preRoll;
+      QVERIFY(preRoll.prepare(*score, midi, events, synth, target));
+      synth.allSoundsOff(-1);
+      const NPlayEvent audition(ME_NOTEON, 0, 77, 95);
+      float preview[1024] {}, previewDuringPrediction[1024] {};
+      synth.play(audition, 0);
+      synth.process(256, preview);
+      synth.process(256, preview + 512);
+      synth.allSoundsOff(-1);
+      synth.play(audition, 0);
+      synth.process(256, previewDuringPrediction);
+
+      // A zero budget forces a yield after each operation. An early Play
+      // cannot take a partial voice, and an idle callback cannot leak it.
+      int slices = 0;
+      while (!preRoll.render(0)) {
+            QVERIFY(!preRoll.activate());
+            QVERIFY(++slices < 2000);
+            }
+      QVERIFY(slices > 1);
+      synth.process(256, previewDuringPrediction + 512);
+      QVERIFY(std::equal(std::begin(preview), std::end(preview), std::begin(previewDuringPrediction)));
+      synth.allSoundsOff(-1);
+      float idle[256] {};
+      synth.process(128, idle);
+      QVERIFY(std::all_of(std::begin(idle), std::end(idle), [](float v) { return v == 0; }));
+      QVERIFY(preRoll.activate());
+      QVERIFY(!preRoll.activate());
+      float actual[256] {};
+      synth.process(128, actual);
+      double energy = 0;
+      double error = 0;
+      for (int i = 0; i < 256; ++i) {
+            energy += expected[i] * expected[i];
+            error += (actual[i] - expected[i]) * (actual[i] - expected[i]);
+            }
+      QVERIFY(energy > 0.000001);
+      QVERIFY(error < energy * 0.00001);
+
+      const int later = 6 * DIVISION;
+      const int first = PlaybackPreRoll::firstUtick(*score, later);
+      QVERIFY(first > 0);
+      events.clear();
+      events.emplace(first - 1, NPlayEvent(ME_NOTEON, 0, 60, 90));
+      events.emplace(later, NPlayEvent(ME_NOTEON, 0, 62, 90));
+      QVERIFY(!preRoll.prepare(*score, midi, events, synth, later));
+
+      // A chord that exceeds the attack budget must never be partly audible.
+      for (int pitch = 30; pitch < 79; ++pitch)
+            events.emplace(first + 1, NPlayEvent(ME_NOTEON, 0, pitch, 90));
+      QVERIFY(!preRoll.prepare(*score, midi, events, synth, later));
+      events.emplace(later - 1, NPlayEvent(ME_NOTEON, 0, 86, 90));
+      QVERIFY(preRoll.prepare(*score, midi, events, synth, later));
+
+      // Even below 48 attacks, an old sustained chord can exhaust the time
+      // budget. Keep the recent note at its correct age in that case.
+      events.clear();
+      events.emplace(later - DIVISION / 4, NPlayEvent(ME_NOTEON, 0, 72, 90));
+      auto renderCarry = [&](float* audio) {
+            QVERIFY(preRoll.prepare(*score, midi, events, synth, later));
+            while (!preRoll.render(256)) {}
+            QVERIFY(preRoll.activate());
+            synth.process(128, audio);
+            };
+      float recent[256] {}, dense[256] {};
+      renderCarry(recent);
+      for (int pitch = 36; pitch < 52; ++pitch)
+            events.emplace(first + 1, NPlayEvent(ME_NOTEON, 0, pitch, 90));
+      renderCarry(dense);
+      QVERIFY(std::any_of(std::begin(recent), std::end(recent), [](float v) { return v != 0; }));
+      QVERIFY(std::equal(std::begin(recent), std::end(recent), std::begin(dense)));
+
+      QVERIFY(preRoll.prepare(*score, midi, events, synth, later));
+      while (!preRoll.render(256)) {}
+      QVERIFY(preRoll.isReady());
+      QVERIFY(fluid->removeSoundFont("FluidR3Mono_GM.sf3"));
+      QVERIFY(!preRoll.activate());
       }
 
 //---------------------------------------------------------

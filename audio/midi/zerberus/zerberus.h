@@ -15,6 +15,8 @@
 
 #include <math.h>
 #include <atomic>
+#include <random>
+#include <unordered_map>
 // #include <mutex>
 #include <list>
 #include <memory>
@@ -54,6 +56,11 @@ class VoiceFifo {
                   }
             }
 
+      void swap(VoiceFifo& other) {
+            voices.swap(other.voices);
+            buffer.swap(other.buffer);
+            }
+
       void push(Voice* v) {
             buffer.push(v);
             }
@@ -81,7 +88,22 @@ class Zerberus : public Ms::Synthesizer {
       std::atomic<bool> busy;
 
       std::list<ZInstrument*> instruments;
-      Channel* _channel[MAX_CHANNELS];
+      // Instruments (including zones and samples) are shared between instances.
+      // Round-robin positions and controller gains belong to the playing voices.
+      struct ZoneState {
+            int sequence = 0;
+            double ccGain = 1.0;
+            };
+      std::unordered_map<const Zone*, ZoneState> zoneStates, spareZoneStates;
+      std::vector<Channel*> _channel, spareChannels;
+      VoiceFifo spareFreeVoices;
+      Voice* spareActiveVoices = nullptr;
+      bool spareValid = false;
+      bool renderingPreRoll = false;
+      std::minstd_rand preRollRandom;
+      QMutex preRollMutex;
+      void swapVoiceState();
+      void clearSpareVoices();
 
       int allocatedVoices = 0;
       VoiceFifo freeVoices;
@@ -105,6 +127,7 @@ class Zerberus : public Ms::Synthesizer {
 
       bool loadInstrument(const QString&);
 
+      ZoneState& zoneState(const Zone* z) { return zoneStates[z]; }
       ZInstrument* instrument(int program) const;
       Voice* getActiveVoices()      { return activeVoices; }
       Channel* channel(int n)       { return _channel[n]; }
@@ -123,6 +146,9 @@ class Zerberus : public Ms::Synthesizer {
       virtual Ms::SynthesizerGroup state() const;
       virtual bool setState(const Ms::SynthesizerGroup&);
 
+      bool supportsPreRoll() const override { return true; }
+      bool beginPreRoll(bool restart) override;
+      void endPreRoll(bool promote) override;
       virtual void allSoundsOff(int channel);
       virtual void allNotesOff(int channel);
 

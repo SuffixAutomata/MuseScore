@@ -241,6 +241,7 @@ class Preset {
       bool importSfont();
 
       Zone* global_zone()                       { return _global_zone; }
+      bool samplesLoaded = false;
       void loadSamples();
       QList<Zone*> getZones()                   { return zones; }
       };

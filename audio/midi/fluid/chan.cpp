@@ -249,11 +249,8 @@ void Channel::pitchWheelSens(int val)
 
 void Channel::setPreset(Preset* p)
       {
-      if (_preset != p) {
-            if (p)
-                  p->loadSamples();
-            _preset = p;
-            }
+      if (_preset != p)
+            _preset = synth->preparePreset(p);
       }
 
 }

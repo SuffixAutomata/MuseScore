@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include "zone.h"
 #include "channel.h"
+#include "zerberus.h"
 #include "sample.h"
 
 //---------------------------------------------------------
@@ -63,22 +64,15 @@ bool Zone::match(Channel* c, int k, int v, Trigger et, double rand, int cc, int 
                         }
                   }
 
-            int oldSeq = seq;
+            if (trigger == Trigger::CC && !(onLocc[cc] <= ccVal && onHicc[cc] >= ccVal))
+                  return false;
+            if (!seqLen)
+                  return seqPos == 0;
 
-            if (trigger == Trigger::CC) {
-                  if (onLocc[cc] <= ccVal && onHicc[cc] >= ccVal) {
-                        seq++;
-                        if (seq > seqLen)
-                              seq = 0;
-                        return oldSeq == seqPos;
-                        }
-                  else
-                        return false;
-                  }
-
-            ++seq;
-            if (seq > seqLen)
-                  seq = 0;
+            int& sequence = c->msynth()->zoneState(this).sequence;
+            int oldSeq = sequence++;
+            if (sequence > seqLen)
+                  sequence = 0;
             return oldSeq == seqPos;
             }
       return false;
@@ -90,9 +84,12 @@ bool Zone::match(Channel* c, int k, int v, Trigger et, double rand, int cc, int 
 
 void Zone::updateCCGain(Channel* c)
       {
-      ccGain = 1.0;
+      if (gainOnCC.empty())
+            return;
+      double& gain = c->msynth()->zoneState(this).ccGain;
+      gain = 1.0;
       for (auto oncc : gainOnCC) {
-            ccGain *= pow(10, (((float) c->getCtrl(oncc.first) / (float) 127.0) * oncc.second)/20);
+            gain *= pow(10, (((float) c->getCtrl(oncc.first) / (float) 127.0) * oncc.second)/20);
             }
       }
 

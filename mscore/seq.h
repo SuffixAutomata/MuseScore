@@ -20,6 +20,7 @@
 #ifndef __SEQ_H__
 #define __SEQ_H__
 
+#include "playbackpreroll.h"
 #include "libmscore/rendermidi.h"
 #include "libmscore/sequencer.h"
 #include "libmscore/fraction.h"
@@ -171,6 +172,17 @@ class Seq : public QObject, public Sequencer {
       QFuture<void> midiRenderFuture;
       bool allowBackgroundRendering = false; // should be set to true only when playing, so no
                                              // score changes are possible.
+      QTimer preRollTimer;
+      QByteArray predictedSettings;
+      int predictedTarget = -1;                     // GUI thread
+      std::atomic<int> preRollGeneration { 1 };
+      std::atomic<int> readyGeneration { 0 };
+      QMutex preRollMutex;                          // only for exchanging plans
+      PlaybackPreRoll pendingPreRoll, audioPreRoll;
+      std::atomic<int> pendingGeneration { 0 };
+      int audioGeneration = 0, preRollForStart = 0; // audio thread
+      bool renderingPreRoll = false;
+
       EventMap countInEvents;             // playlist of any metronome countin clicks
       bool loopSeekPending { false };     // audio thread only: loop restart ('3') sent, its SEEK not yet received
       QQueue<NPlayEvent> _liveEventQueue; // playlist for score editing and note entry (rendered live)
@@ -276,10 +288,15 @@ class Seq : public QObject, public Sequencer {
       void startTransport();
       void stopTransport();
 
+      bool collectEventRange(int first, int end, bool singleChunk);
       void renderChunk(const MidiRenderer::Chunk&, EventMap*);
       void updateEventsEnd();
 
       void setPos(int);
+      void seek(int utick, int preparedGeneration);
+      void invalidatePreRoll();
+      void preparePreRoll();
+      void renderIdlePreRoll(unsigned framesPerPeriod);
       void playEvent(const NPlayEvent&, unsigned framePos);
       void guiToSeq(const SeqMsg& msg);
       void metronome(unsigned n, float* l, bool force);
@@ -324,7 +341,7 @@ class Seq : public QObject, public Sequencer {
       void seqMessage(int msg, int arg = 0);
       void heartBeatTimeout();
       void midiInputReady();
-      void setPlaylistChanged() { playlistChanged = true; }
+      void setPlaylistChanged() { playlistChanged = true; invalidatePreRoll(); }
       void handleTimeSigTempoChanged();
 
    public slots:
@@ -390,7 +407,7 @@ class Seq : public QObject, public Sequencer {
       Driver* driver()                                 { return _driver; }
       void setDriver(Driver* d)                        { _driver = d;    }
       MasterSynthesizer* synti() const                 { return _synti;  }
-      void setMasterSynthesizer(MasterSynthesizer* ms) { _synti = ms;    }
+      void setMasterSynthesizer(MasterSynthesizer* ms);
 
       int getCurTick();
       double curTempo() const;

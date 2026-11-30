@@ -307,6 +307,16 @@ class Fluid : public Synthesizer {
 
       QList<Voice*> freeVoices;           // unused synthesis processes
       QList<Voice*> activeVoices;         // active synthesis processes
+      QList<Voice*> spareFreeVoices, spareActiveVoices;
+      QList<Channel*> spareChannels;
+      int spareFromKey = Channel::INVALID_NOTE, spareLastNote = Channel::INVALID_NOTE;
+      unsigned int spareNoteId = 0;
+      bool spareValid = false;
+      bool renderingPreRoll = false;
+      QMutex preRollMutex;
+      void swapVoiceState();
+      void clearSpareVoices();
+
       QString _error;                     // last error message
 
       static bool initialized;
@@ -334,7 +344,7 @@ class Fluid : public Synthesizer {
 
       QList<Channel*> channel;            // the channels
 
-      unsigned int noteid;                // the id is incremented for every new note. it's used for noteoff's
+      unsigned int noteid = 0;                // the id is incremented for every new note. it's used for noteoff's
 
       SFont* get_sfont_by_name(const QString& name);
       SFont* get_sfont_by_id(int id);
@@ -356,6 +366,10 @@ class Fluid : public Synthesizer {
       virtual SynthesizerGroup state() const;
       virtual bool setState(const SynthesizerGroup&);
 
+      Preset* preparePreset(Preset*);
+      bool supportsPreRoll() const override { return true; }
+      bool beginPreRoll(bool restart) override;
+      void endPreRoll(bool promote) override;
       virtual void allSoundsOff(int);
       virtual void allNotesOff(int);
 
