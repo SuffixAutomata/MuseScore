@@ -1631,11 +1631,10 @@ void Seq::setPos(int utick)
       int ucur;
       mutex.lock();
       if (playPos != events.end())
-            ucur = cs->repeatList().utick2tick(playPos->first);
+            ucur = playPos->first;
       else
             ucur = utick - 1;
-      if (utick != ucur)
-            updateSynthesizerState(ucur, utick);
+      updateSynthesizerState(ucur, utick);
 
       playFrame = cs->utick2utime(utick) * MScore::sampleRate;
       playPos   = events.lower_bound(utick);
@@ -2726,24 +2725,24 @@ void Seq::heartBeatTimeout()
 
 //---------------------------------------------------------
 //   updateSynthesizerState
-//    collect all controller events between tick1 and tick2
-//    and send them to the synthesizer
-//    Called from RT thread
+//    Called with the event map locked, after stopNotes() has lifted every pedal.
 //---------------------------------------------------------
 
-void Seq::updateSynthesizerState(int tick1, int tick2)
+void Seq::updateSynthesizerState(int fromUtick, int utick)
       {
-      if (tick1 > tick2)
-            tick1 = 0;
-      // Making a local copy of events to avoid touching it
-      // from different threads at the same time
-      EventMap ev = events;
-      EventMap::const_iterator i1 = ev.lower_bound(tick1);
-      EventMap::const_iterator i2 = ev.upper_bound(tick2);
+      if (fromUtick != utick) {
+            const int first = fromUtick > utick ? 0 : fromUtick;
+            for (auto i = events.lower_bound(first), end = events.upper_bound(utick); i != end; ++i) {
+                  const NPlayEvent& event = i->second;
+                  if (event.type() == ME_CONTROLLER && event.controller() != CTRL_SUSTAIN)
+                        playEvent(event, 0);
+                  }
+            }
 
-      for (; i1 != i2; ++i1) {
-            if (i1->second.type() == ME_CONTROLLER)
-                  playEvent(i1->second, 0);
+      const auto sustain = midi.sustainBefore(utick, events);
+      for (size_t channel = 0; channel < sustain.size(); ++channel) {
+            if (sustain[channel])
+                  putEvent(NPlayEvent(ME_CONTROLLER, channel, CTRL_SUSTAIN, sustain[channel]));
             }
       }
 

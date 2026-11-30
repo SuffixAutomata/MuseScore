@@ -25,6 +25,8 @@
 #include "libmscore/measure.h"
 #include "libmscore/mscore.h"
 #include "libmscore/note.h"
+#include "libmscore/pedal.h"
+#include "libmscore/rendermidi.h"
 #include "libmscore/score.h"
 #include "libmscore/segment.h"
 
@@ -82,6 +84,7 @@ class TestMidi : public QObject, public MTest
       void midiTimeStretchFermataTempoEdit();
       void midiTimeStretchFermataTempoEditContinuousView();
       void midiSingleNoteDynamics();
+      void sustainOnSeekAfterEdit();
       };
 
 //---------------------------------------------------------
@@ -534,6 +537,64 @@ void TestMidi::midiSingleNoteDynamics()
       testMidiExport(score, writeFile, reference);
 
       delete score;
+      }
+
+//---------------------------------------------------------
+//   sustainOnSeekAfterEdit
+//---------------------------------------------------------
+
+void TestMidi::sustainOnSeekAfterEdit()
+      {
+      MCursor cursor;
+      cursor.setTimeSig(Fraction(4, 4));
+      cursor.createScore("sustainOnSeekAfterEdit");
+      cursor.addPart("piano");
+      cursor.addTimeSig(Fraction(4, 4));
+      const TDuration whole(TDuration::DurationType::V_WHOLE);
+      cursor.addChord(60, whole);
+      Chord* middle = cursor.addChord(62, whole);
+      cursor.addChord(64, whole);
+      std::unique_ptr<MasterScore> score(cursor.score());
+      auto pedal = new Pedal(score.get());
+      pedal->setTrack(0);
+      pedal->setTick(Fraction(0, 1));
+      pedal->setTick2(Fraction(2, 1));
+      score->addSpanner(pedal);
+      score->rebuildMidiMapping();
+
+      SynthesizerState synth;
+      MidiRenderer renderer(score.get());
+      renderer.setMinChunkSize(1);
+      EventMap events;
+      const int target = middle->tick().ticks() + DIVISION;
+      renderer.renderChunk(renderer.getChunkAt(0), &events, synth);
+      QCOMPARE(int(renderer.sustainBefore(target, events)[0]), 127);
+
+      // Restart with only the middle measure rendered, as after an edit.
+      middle->upNote()->setPitch(63);
+      renderer.setScoreChanged();
+      events.clear();
+      renderer.renderChunk(renderer.getChunkAt(target), &events, synth);
+      for (const auto& entry : events)
+            QVERIFY(entry.second.type() != ME_CONTROLLER || entry.second.controller() != CTRL_SUSTAIN);
+      QCOMPARE(int(renderer.sustainBefore(0, events)[0]), 0);
+      QCOMPARE(int(renderer.sustainBefore(target, events)[0]), 127);
+      QCOMPARE(int(renderer.sustainBefore(target, events)[1]), 0);
+
+      // The release plays at its own tick. A later seek must start pedal-up.
+      const int release = pedal->tick2().ticks() + 2 - MScore::pedalEventsMinTicks;
+      QCOMPARE(int(renderer.sustainBefore(release, events)[0]), 127);
+      QCOMPARE(int(renderer.sustainBefore(release + 1, events)[0]), 0);
+
+      events.emplace(target, NPlayEvent(ME_CONTROLLER, 0, CTRL_SUSTAIN, 0));
+      QCOMPARE(int(renderer.sustainBefore(target, events)[0]), 127);
+      QCOMPARE(int(renderer.sustainBefore(target + 1, events)[0]), 0);
+
+      pedal->setTick2(middle->tick());
+      renderer.setScoreChanged();
+      events.clear();
+      renderer.renderChunk(renderer.getChunkAt(target), &events, synth);
+      QCOMPARE(int(renderer.sustainBefore(target, events)[0]), 0);
       }
 
 //---------------------------------------------------------

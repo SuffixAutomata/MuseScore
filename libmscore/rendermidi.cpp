@@ -17,6 +17,7 @@
 
 #include <set>
 #include <algorithm>
+#include <limits>
 
 #include "arpeggio.h"
 #include "articulation.h"
@@ -1103,6 +1104,91 @@ void MidiRenderer::renderStaffChunk(const Chunk& chunk, EventMap* events, const 
       }
 
 //---------------------------------------------------------
+//   updatePedalEvents
+//    Build the controller history independently of the rendered note chunks.
+//---------------------------------------------------------
+
+void MidiRenderer::updatePedalEvents()
+      {
+      pedalEvents.clear();
+      const RepeatList& repeats = score->repeatList();
+      if (repeats.empty())
+            return;
+
+      const int scoreEnd = repeats.back()->utick + repeats.back()->len();
+      for (const RepeatSegment* segment : repeats) {
+            const int start = segment->tick;
+            const int end = start + segment->len();
+            const int offset = segment->utick - start;
+            // Keep each channel's edges in spanner order while resolving connected lines.
+            std::map<int, std::vector<std::pair<int, NPlayEvent>>> edges;
+            for (const auto& entry : score->spannerMap().map()) {
+                  const Spanner* sp = entry.second;
+                  if (!sp->isPedal() && !sp->isLetRing())
+                        continue;
+
+                  const int down = sp->tick().ticks();
+                  const int up = sp->tick2().ticks();
+                  if (down > end || up < start)
+                        continue;
+                  const int idx = sp->staff()->channel(sp->tick(), 0);
+                  const int channel = sp->part()->instrument(sp->tick())->channel(idx)->channel();
+                  auto& channelEdges = edges[channel];
+                  NPlayEvent event(ME_CONTROLLER, channel, CTRL_SUSTAIN, 127);
+                  event.setOriginatingStaff(sp->staffIdx());
+                  if (down >= start && down < end) {
+                        const int change = down + offset + 2;
+                        if (!channelEdges.empty() && channelEdges.back().second.value() == 0
+                            && channelEdges.back().first >= change) {
+                              channelEdges.back().first = change - MScore::pedalEventsMinTicks;
+                              channelEdges.back().second.setOriginatingStaff(sp->staffIdx());
+                              }
+                        channelEdges.emplace_back(std::max(change + 1 - MScore::pedalEventsMinTicks, 0), event);
+                        }
+                  if (up <= end) {
+                        event.setValue(0);
+                        const int release = up + offset + 2 - MScore::pedalEventsMinTicks;
+                        channelEdges.emplace_back(std::min(release, scoreEnd), event);
+                        }
+                  }
+            for (const auto& channel : edges)
+                  pedalEvents[channel.first].insert(channel.second.begin(), channel.second.end());
+            }
+      }
+
+//---------------------------------------------------------
+//   sustainBefore
+//    State immediately before playing the events at utick, even on a cold seek.
+//---------------------------------------------------------
+
+std::array<uchar, 256> MidiRenderer::sustainBefore(int utick, const EventMap& rendered) const
+      {
+      std::array<uchar, 256> values {};
+      std::array<int, 256> lastTick;
+      lastTick.fill(std::numeric_limits<int>::min());
+      for (const auto& channel : pedalEvents) {
+            const EventMap& track = channel.second;
+            auto next = track.lower_bound(utick);
+            if (next == track.begin())
+                  continue;
+            const auto& last = *std::prev(next);
+            values[last.second.channel()] = last.second.value();
+            lastTick[last.second.channel()] = last.first;
+            }
+
+      // A staff's explicit MIDI actions can also change sustain between markings.
+      for (auto i = rendered.begin(), end = rendered.lower_bound(utick); i != end; ++i) {
+            const NPlayEvent& event = i->second;
+            if (event.type() == ME_CONTROLLER && i->first >= lastTick[event.channel()]
+                && (event.controller() == CTRL_SUSTAIN || event.controller() == CTRL_RESET_ALL_CTRL)) {
+                  values[event.channel()] = event.controller() == CTRL_SUSTAIN ? event.value() : 0;
+                  lastTick[event.channel()] = i->first;
+                  }
+            }
+      return values;
+      }
+
+//---------------------------------------------------------
 //   renderSpanners
 //---------------------------------------------------------
 
@@ -1112,45 +1198,12 @@ void MidiRenderer::renderSpanners(const Chunk& chunk, EventMap* events)
       const int tick1 = chunk.tick1();
       const int tick2 = chunk.tick2();
 
-      std::map<int, std::vector<std::pair<int, std::pair<bool, int> > > > channelPedalEvents;
       for (const auto& sp : score->spannerMap().map()) {
             Spanner* s = sp.second;
-
-            int staff = s->staffIdx();
-            int idx = s->staff()->channel(s->tick(), 0);
-            int channel = s->part()->instrument(s->tick())->channel(idx)->channel();
-
-            if (s->isPedal() || s->isLetRing()) {
-                  channelPedalEvents.insert({channel, std::vector<std::pair<int, std::pair<bool, int> > >()});
-                  std::vector<std::pair<int, std::pair<bool, int> > > pedalEventList = channelPedalEvents.at(channel);
-                  std::pair<int, std::pair<bool, int> > lastEvent;
-
-                  if (!pedalEventList.empty())
-                        lastEvent = pedalEventList.back();
-                  else
-                        lastEvent = std::pair<int, std::pair<bool, int> >(0, std::pair<bool, int>(true, staff));
-
-                  int st = s->tick().ticks();
-                  if (st >= tick1 && st < tick2) {
-                        // Handle "overlapping" pedal segments (usual case for connected pedal line)
-                        if (lastEvent.second.first == false && lastEvent.first >= (st + tickOffset + 2)) {
-                              channelPedalEvents.at(channel).pop_back();
-                              channelPedalEvents.at(channel).push_back(std::pair<int, std::pair<bool, int> >(st + tickOffset + (2 - MScore::pedalEventsMinTicks), std::pair<bool, int>(false, staff)));
-                              }
-                        int a = std::max(st + tickOffset + (3 - MScore::pedalEventsMinTicks), 0);
-                        channelPedalEvents.at(channel).push_back(std::pair<int, std::pair<bool, int> >(a, std::pair<bool, int>(true, staff)));
-                        }
-                  if (s->tick2().ticks() >= tick1 && s->tick2().ticks() <= tick2) {
-                        int t = s->tick2().ticks() + tickOffset + (2 - MScore::pedalEventsMinTicks);
-                        if (!score->repeatList().empty()) {
-                              const RepeatSegment& lastRepeat = *score->repeatList().back();
-                              if (t > lastRepeat.utick + lastRepeat.len())
-                                    t = lastRepeat.utick + lastRepeat.len();
-                              }
-                        channelPedalEvents.at(channel).push_back(std::pair<int, std::pair<bool, int> >(t, std::pair<bool, int>(false, staff)));
-                        }
-                  }
-            else if (s->isVibrato()) {
+            if (s->isVibrato()) {
+                  int staff = s->staffIdx();
+                  int idx = s->staff()->channel(s->tick(), 0);
+                  int channel = s->part()->instrument(s->tick())->channel(idx)->channel();
                   int stick = s->tick().ticks();
                   int etick = s->tick2().ticks();
                   if (stick >= tick2 || etick < tick1)
@@ -1204,21 +1257,15 @@ void MidiRenderer::renderSpanners(const Chunk& chunk, EventMap* events)
                   ev.setOriginatingStaff(staff);
                   events->insert(std::pair<int, NPlayEvent>(etick + tickOffset, ev));
                   }
-            else
-                  continue;
             }
 
-      for (const auto& pedalEvents : channelPedalEvents) {
-            int channel = pedalEvents.first;
-            for (const auto& pe : pedalEvents.second) {
-                  NPlayEvent event;
-                  if (pe.second.first == true)
-                        event = NPlayEvent(ME_CONTROLLER, channel, CTRL_SUSTAIN, 127);
-                  else
-                        event = NPlayEvent(ME_CONTROLLER, channel, CTRL_SUSTAIN, 0);
-                  event.setOriginatingStaff(pe.second.second);
-                  events->insert(std::pair<int,NPlayEvent>(pe.first, event));
-                  }
+      const bool firstChunk = chunk.utick1() == chunks.front().utick1();
+      const bool lastChunk = chunk.utick2() == chunks.back().utick2();
+      for (const auto& channel : pedalEvents) {
+            const EventMap& track = channel.second;
+            auto first = firstChunk ? track.begin() : track.lower_bound(chunk.utick1());
+            auto last = lastChunk ? track.end() : track.lower_bound(chunk.utick2());
+            events->insert(first, last);
             }
       }
 
@@ -2384,10 +2431,10 @@ void MidiRenderer::renderScore(EventMap* events, const Context& ctx)
 
 void MidiRenderer::renderChunk(const Chunk& chunk, EventMap* events, const Context& ctx)
       {
+      updateState();
       // TODO: avoid doing it multiple times for the same measures
       score->createPlayEvents(chunk.startMeasure(), chunk.endMeasure());
 
-      score->updateChannel();
       score->updateVelo();
 
       SynthesizerState s = score->synthesizerState();
@@ -2480,7 +2527,9 @@ void MidiRenderer::updateState()
             score->updateSwing();
             score->updateCapo();
 
+            score->updateChannel();
             updateChunksPartition();
+            updatePedalEvents();
 
             needUpdate = false;
             }

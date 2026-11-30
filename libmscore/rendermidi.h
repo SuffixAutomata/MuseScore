@@ -20,12 +20,14 @@
 #ifndef __RENDERMIDI_H__
 #define __RENDERMIDI_H__
 
+#include <array>
+
+#include "audio/midi/event.h"
 #include "fraction.h"
 #include "measure.h"
 
 namespace Ms {
 
-class EventMap;
 class MasterScore;
 class Staff;
 class SynthesizerState;
@@ -91,6 +93,7 @@ class MidiRenderer {
 
    private:
       std::vector<Chunk> chunks;
+      std::map<int, EventMap> pedalEvents;  // per channel, in unwound playback ticks
 
       struct StaffContext
             {
@@ -101,6 +104,7 @@ class MidiRenderer {
             };
 
       void updateChunksPartition();
+      void updatePedalEvents();
       static bool canBreakChunk(const Measure* last);
       void updateState();
 
@@ -131,6 +135,7 @@ class MidiRenderer {
       void setMinChunkSize(int sizeMeasures) { minChunkSize = sizeMeasures; needUpdate = true; }
 
       Chunk getChunkAt(int utick);
+      std::array<uchar, 256> sustainBefore(int utick, const EventMap& rendered) const;
 
       static const int ARTICULATION_CONV_FACTOR { 100000 };
       };
