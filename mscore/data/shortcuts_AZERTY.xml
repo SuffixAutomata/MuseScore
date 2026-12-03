@@ -688,6 +688,10 @@
     <seq>Space</seq>
     </SC>
   <SC>
+    <key>special-play</key>
+    <seq>Shift+Space</seq>
+    </SC>
+  <SC>
     <key>playback-preroll</key>
     <seq>Ctrl+Shift+U</seq>
     </SC>

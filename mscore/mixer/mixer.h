@@ -37,6 +37,7 @@ class Part;
 class PartEdit;
 class MixerDetails;
 class MixerTrack;
+class MixerTrackAudio;
 class MidiMapping;
 
 #if 0
@@ -76,6 +77,8 @@ class Mixer : public QDockWidget, public Ui::Mixer, public MixerTrackGroup
       QSet<Part*> expandedParts;
       QWidget* trackHolder;
       QList<MixerTrack*> trackList;
+      MixerTrackAudio* audioStrip = nullptr;
+      QMetaObject::Connection audioChangedConnection;
 
       int _scrollPosition = 0;
       bool _needToKeepScrollPosition = false;

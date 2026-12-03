@@ -530,7 +530,7 @@ class ScoreView : public QWidget, public MuseScoreView {
       void editStaffTextProperties(StaffTextBase*);
       void selectInstrument(InstrumentChange*);
       EditData& getEditData()        { return editData; }
-      void changeState(ViewState);
+      void changeState(ViewState, bool specialPlay = false);
 
       virtual const QRect geometry() const override { return QWidget::geometry(); }
 

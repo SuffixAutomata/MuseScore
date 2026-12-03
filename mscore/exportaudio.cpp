@@ -29,6 +29,9 @@
 #include <sndfile.h>
 #endif
 
+#include "audiotrack.h"
+#include "libmscore/audio.h"
+#include "libmscore/repeatlist.h"
 #include "libmscore/score.h"
 #include "libmscore/note.h"
 #include "libmscore/part.h"
@@ -60,6 +63,12 @@ bool MuseScore::saveAudio(Score* score, QIODevice *device, std::function<bool(fl
             return false;
             }
 
+      const MasterScore* master = score->masterScore();
+      std::unique_ptr<AudioTrack> audioTrack;
+      if (master->audio() && master->playMode() != PlayMode::SYNTHESIZER)
+            audioTrack = AudioTrack::open(master->audio()->data());
+      const bool playInstruments = !audioTrack || master->playMode() != PlayMode::AUDIO;
+
       EventMap events;
       // In non-GUI mode current synthesizer settings won't
       // allow single note dynamics. See issue #289947.
@@ -67,7 +76,7 @@ bool MuseScore::saveAudio(Score* score, QIODevice *device, std::function<bool(fl
 
       if (useCurrentSynthesizerState) {
             score->renderMidi(&events, synthesizerState());
-            if (events.empty()) {
+            if (events.empty() && !audioTrack) {
                   device->close();
                   return false;
                   }
@@ -90,25 +99,46 @@ bool MuseScore::saveAudio(Score* score, QIODevice *device, std::function<bool(fl
             if (synti)
                   score->masterScore()->rebuildAndUpdateExpressive(synti->synthesizer("Fluid"));
 
-            if (events.empty())
+            if (events.empty() && !audioTrack) {
+                  delete synth;
+                  device->close();
                   return false;
+                  }
             }
+
+      // The exported score may differ from the excerpt selected for playback.
+      QSet<int> soloChannels;
+      if (audioTrack && playInstruments) {
+            for (const Part* part : score->parts()) {
+                  for (const auto& entry : *part->instruments()) {
+                        for (const Channel* channel : entry.second->channel()) {
+                              if (channel->solo())
+                                    soloChannels.insert(channel->channel());
+                              }
+                        }
+                  }
+            }
+      const AudioMix mix = audioTrack ? master->audio()->mix() : AudioMix{};
+      const bool anySolo = mix.solo || !soloChannels.isEmpty();
+      const auto trackLevels = mix.gains(anySolo && !mix.solo);
 
       int oldSampleRate  = MScore::sampleRate;
       MScore::sampleRate = sampleRate;
 
       float peak  = 0.0;
       double gain = 1.0;
-      EventMap::const_iterator endPos = events.cend();
-      --endPos;
-      const int et = (score->utick2utime(endPos->first) + 1) * MScore::sampleRate;
-      const int maxEndTime = (score->utick2utime(endPos->first) + 3) * MScore::sampleRate;
+      const int trackEnd = audioTrack ? int(score->utick2utime(score->repeatList().ticks()) * sampleRate) : 0;
+      const int synthEnd = events.empty() ? 0 : int((score->utick2utime(events.crbegin()->first) + 1) * sampleRate);
+      const int et = std::max(trackEnd, synthEnd);
+      const int maxEndTime = et + 2 * sampleRate;
 
       bool cancelled = false;
       int passes = preferences.getBool(PREF_EXPORT_AUDIO_NORMALIZE) ? 2 : 1;
       for (int pass = 0; pass < passes; ++pass) {
             EventMap::const_iterator playPos;
             playPos = events.cbegin();
+            if (audioTrack)
+                  audioTrack->seek(0, sampleRate);
             synth->allSoundsOff(-1);
 
             //
@@ -149,25 +179,27 @@ bool MuseScore::saveAudio(Score* score, QIODevice *device, std::function<bool(fl
                               break;
                         int n = f - playTime;
                         if (n) {
-                              synth->process(n, p);
+                              if (playInstruments)
+                                    synth->process(n, p);
                               p += 2 * n;
                               }
 
                         playTime  += n;
                         frames    -= n;
                         const NPlayEvent& e = playPos->second;
-                        if (!(!e.velo() && e.discard()) && e.isChannelEvent()) {
+                        if (playInstruments && !(!e.velo() && e.discard()) && e.isChannelEvent()) {
                               int channelIdx = e.channel();
                               const Channel* c = score->masterScore()->midiMapping(channelIdx)->articulation();
-                              if (!c->mute()) {
+                              if (!c->mute() && (!anySolo || soloChannels.contains(channelIdx))) {
                                     synth->play(e, synth->index(c->synti()));
                                     }
                               }
                         }
-                  if (frames) {
+                  if (frames && playInstruments)
                         synth->process(frames, p);
-                        playTime += frames;
-                        }
+                  const int blockStart = endTime - FRAMES;
+                  if (audioTrack && blockStart < trackEnd)
+                        audioTrack->mix(std::min<int>(FRAMES, trackEnd - blockStart), buffer, synth->gain() * synth->boost(), trackLevels);
                   if (pass == 1) {
                         for (unsigned i = 0; i < FRAMES * 2; ++i) {
                               max = qMax(max, qAbs(buffer[i]));
@@ -201,11 +233,11 @@ bool MuseScore::saveAudio(Score* score, QIODevice *device, std::function<bool(fl
                   }
             if (cancelled)
                   break;
-            if (pass == 0 && qFuzzyIsNull(peak)) {
+            if (pass == 0 && qFuzzyIsNull(peak) && !audioTrack) {
                   qDebug("song is empty");
                   break;
                   }
-            gain = 0.99 / peak;
+            gain = qFuzzyIsNull(peak) ? 1.0 : 0.99 / peak;
             }
 
       MScore::sampleRate = oldSampleRate;
@@ -316,7 +348,7 @@ bool MuseScore::saveAudio(Score* score, const QString& name)
 
       EventMap events;
       score->renderMidi(&events, synthesizerState());
-      if(events.size() == 0)
+      if (events.empty() && (!score->masterScore()->audio() || score->masterScore()->playMode() == PlayMode::SYNTHESIZER))
             return false;
 
       MasterSynthesizer* synth = synthesizerFactory();

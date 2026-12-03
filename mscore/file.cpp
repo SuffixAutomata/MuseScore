@@ -1435,7 +1435,7 @@ QString MuseScore::getScanFile(const QString& d)
 
 QString MuseScore::getAudioFile(const QString& d)
       {
-      QString filter = tr("Ogg Audio File") + " (*.ogg);;All (*)";
+      QString filter = tr("Ogg Vorbis audio (*.ogg *.oga)");
       QString defaultPath = d.isEmpty() ? QDir::homePath() : d;
       if (preferences.getBool(PREF_UI_APP_USENATIVEDIALOGS)) {
             QString s = QFileDialog::getOpenFileName(
@@ -1451,7 +1451,7 @@ QString MuseScore::getAudioFile(const QString& d)
             loadAudioDialog = new QFileDialog(this);
             loadAudioDialog->setFileMode(QFileDialog::ExistingFile);
             loadAudioDialog->setOption(QFileDialog::DontUseNativeDialog, true);
-            loadAudioDialog->setWindowTitle(tr("Choose Ogg Audio File"));
+            loadAudioDialog->setWindowTitle(tr("Choose Audio File"));
             loadAudioDialog->setNameFilter(filter);
             loadAudioDialog->setDirectory(defaultPath);
 

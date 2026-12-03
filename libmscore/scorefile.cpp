@@ -79,7 +79,7 @@ static void writeMeasure(XmlWriter& xml, MeasureBase* m, int staffIdx, bool writ
 //   writeMovement
 //---------------------------------------------------------
 
-void Score::writeMovement(XmlWriter& xml, bool selectionOnly)
+void Score::writeMovement(XmlWriter& xml, bool selectionOnly, bool archiveAudio)
       {
       // if we have multi measure rests and some parts are hidden,
       // then some layout information is missing:
@@ -131,10 +131,8 @@ void Score::writeMovement(XmlWriter& xml, bool selectionOnly)
 #endif
       if (isMaster() && masterScore()->showOmr() && xml.writeOmr())
             xml.tag("showOmr", masterScore()->showOmr());
-      if (_audio && xml.writeOmr()) {
-            xml.tag("playMode", int(_playMode));
-            _audio->write(xml);
-            }
+      if (_audio && !selectionOnly && !archiveAudio)
+            _audio->write(xml, _playMode, true);
 
       for (int i = 0; i < 32; ++i) {
             if (!_layerTags[i].isEmpty()) {
@@ -262,24 +260,29 @@ void Score::writeMovement(XmlWriter& xml, bool selectionOnly)
             endCmd(true);
       }
 
+// The first score in the file owns the separate MSCZ recording. Other movements
+// and embedded parts can carry their own inline AudioTrack element.
+static Score* firstScoreInFile(Score* score)
+      {
+      if (score->isMaster()) {
+            while (score->masterScore()->prev())
+                  score = score->masterScore()->prev();
+            }
+      return score;
+      }
+
 //---------------------------------------------------------
 //   write
 //---------------------------------------------------------
 
-void Score::write(XmlWriter& xml, bool selectionOnly)
+void Score::write(XmlWriter& xml, bool selectionOnly, bool archiveAudio)
       {
-      if (isMaster()) {
-            MasterScore* score = static_cast<MasterScore*>(this);
-
-            while (score->prev())
-                  score = score->prev();
-            while (score) {
+      Score* first = firstScoreInFile(this);
+      first->writeMovement(xml, selectionOnly, archiveAudio);
+      if (first->isMaster()) {
+            for (MasterScore* score = first->masterScore()->next(); score; score = score->next())
                   score->writeMovement(xml, selectionOnly);
-                  score = score->next();
-                  }
             }
-      else
-            writeMovement(xml, selectionOnly);
       }
 
 //---------------------------------------------------------
@@ -574,6 +577,10 @@ QImage Score::createThumbnail()
       return pm;
       }
 
+// Stock MuseScore 3 reads only the score and its known assets from the ZIP.
+static const QString audioTrackMetadata = QStringLiteral("AudioTrack/track.xml");
+static const QString audioTrackRecording = QStringLiteral("AudioTrack/recording.ogg");
+
 //---------------------------------------------------------
 //   saveCompressedFile
 //    file is already opened
@@ -660,11 +667,19 @@ bool Score::saveCompressedFile(QIODevice* f, const QString& fn, bool onlySelecti
       //
       // save audio
       //
-      if (_audio)
-            uz.addFile("audio.ogg", _audio->data());
+      const Score* root = firstScoreInFile(this);
+      if (root->audio() && !onlySelection) {
+            QBuffer metadata;
+            metadata.open(QIODevice::WriteOnly);
+            XmlWriter trackXml(root->masterScore(), &metadata);
+            trackXml.header();
+            root->audio()->write(trackXml, root->playMode(), false);
+            uz.addFile(audioTrackMetadata, metadata.data());
+            uz.addFile(audioTrackRecording, root->audio()->data());
+            }
 
       uz.close();
-      return true;
+      return uz.status() == MQZipWriter::NoError;
       }
 
 //---------------------------------------------------------
@@ -758,7 +773,7 @@ bool Score::saveFile(QIODevice* f, bool msczFormat, bool onlySelection)
             xml.tag("programVersion", "3.6.3");
             xml.tag("programRevision", revision);
             }
-      write(xml, onlySelection);
+      write(xml, onlySelection, msczFormat);
       xml.etag();
       if (isMaster())
             masterScore()->revisions()->write(xml);
@@ -922,9 +937,24 @@ Score::FileError MasterScore::loadCompressedMsc(QIODevice* io, bool ignoreVersio
       //
       //  read audio
       //
-      if (audio()) {
-            QByteArray dbuf1 = uz.fileData("audio.ogg");
-            audio()->setData(dbuf1);
+      if (retval != FileError::FILE_NO_ERROR)
+            return retval;
+
+      XmlReader trackXml(uz.fileData(audioTrackMetadata));
+      if (trackXml.readNextStartElement() && trackXml.name() == "AudioTrack") {
+            auto track = std::make_shared<Audio>();
+            const PlayMode mode = track->read(trackXml, PlayMode::SYNTHESIZER_AND_AUDIO);
+            QByteArray recording = uz.fileData(audioTrackRecording);
+            if (!trackXml.hasError() && !recording.isEmpty()) {
+                  track->setData(recording);
+                  setAudio(std::move(track));
+                  setPlayMode(mode);
+                  updateSoloMute();
+                  }
+            }
+      else if (audio() && audio()->data().isEmpty()) {
+            // Scores saved before the separate AudioTrack entries used <Audio> and audio.ogg.
+            audio()->setData(uz.fileData("audio.ogg"));
             }
       return retval;
       }

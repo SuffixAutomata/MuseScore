@@ -3481,8 +3481,8 @@ static bool readScore(Score* score, XmlReader& e)
 #endif
                   }
             else if (tag == "Audio") {
-                  score->setAudio(new Audio);
-                  score->audio()->read(e);
+                  score->setAudio(std::make_shared<Audio>());
+                  score->setPlayMode(score->audio()->read(e, score->playMode()));
                   }
             else if (tag == "showOmr")
                   score->masterScore()->setShowOmr(e.readInt());

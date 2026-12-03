@@ -95,7 +95,7 @@ void StyledSlider::mousePressEvent(QMouseEvent* e)
 void StyledSlider::mouseReleaseEvent(QMouseEvent*)
       {
       draggingMouse = false;
-
+      emit sliderReleased();
       }
 
 //---------------------------------------------------------

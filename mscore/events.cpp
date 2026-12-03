@@ -1176,7 +1176,7 @@ void ScoreView::seqStopped()
 //   changeState
 //---------------------------------------------------------
 
-void ScoreView::changeState(ViewState s)
+void ScoreView::changeState(ViewState s, bool specialPlay)
       {
 //      if (state == ViewState::EDIT && s == ViewState::EDIT) {
 //            startEdit();
@@ -1293,7 +1293,7 @@ void ScoreView::changeState(ViewState s)
             case ViewState::LASSO:
                   break;
             case ViewState::PLAY:
-                  seq->start();
+                  seq->start(specialPlay);
                   break;
             case ViewState::ENTRY_PLAY:
                   break;

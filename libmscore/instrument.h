@@ -122,6 +122,7 @@ class Channel {
       int _channel { 0 };      // mscore channel number, mapped to midi port/channel
 
       bool _soloMute;
+      bool _audioSoloMute = false;  // suppressed by the recording's solo button
       bool _mute;
       bool _solo;
 
@@ -179,8 +180,12 @@ public:
       int channel() const { return _channel; }
       void setChannel(int value);
 
-      bool soloMute() const { return _soloMute; }
-      void setSoloMute(bool value);
+      bool soloMute() const { return _soloMute || _audioSoloMute; }
+      void setSoloMute(bool instrumentMute, bool audioSoloMute = false);
+      bool mutedForPlayback(AudioTrackOverride mode) const {
+            return _mute || _soloMute || (mode == AudioTrackOverride::Mixer && _audioSoloMute)
+                   || (mode == AudioTrackOverride::Solo && !_solo);
+            }
       bool mute() const { return _mute; }
       void setMute(bool value);
       bool solo() const { return _solo; }

@@ -255,40 +255,7 @@ void MixerTrackItem::setSolo(bool value)
             _chan->setSolo(value);
             }
 
-      //Go through all channels so that all not being soloed are mute
-      int numSolo = 0;
-      for (Part* p : _part->score()->parts()) {
-            const InstrumentList* il = p->instruments();
-            for (auto i = il->begin(); i != il->end(); ++i) {
-                  const Instrument* instr = i->second;
-                  for (const Channel* instrChan: instr->channel()) {
-                        Channel* a = playbackChannel(instrChan);
-                        if (a->solo()) {
-                              numSolo++;
-                              }
-                        }
-                  }
-            }
-
-      for (Part* p : _part->score()->parts()) {
-            const InstrumentList* il = p->instruments();
-            for (auto i = il->begin(); i != il->end(); ++i) {
-                  const Instrument* instr = i->second;
-                  for (const Channel* instrChan: instr->channel()) {
-                        Channel* a = playbackChannel(instrChan);
-                        if (numSolo == 0) {
-                              a->setSoloMute(false);
-                              }
-                        else {
-                              a->setSoloMute(!a->solo());
-                              if (a->soloMute()) {
-                                    seq->stopNotes(a->channel());
-                                    }
-                              }
-                        }
-                  }
-            }
+      _part->masterScore()->updateSoloMute();
       }
 
 }
-

@@ -85,6 +85,7 @@ signals:
       void minValueChanged(double);
       void maxValueChanged(double);
       void sliderPressed();
+      void sliderReleased();
 
 public slots:
       void setValue(double v);

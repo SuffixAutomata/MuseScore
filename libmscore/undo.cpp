@@ -2302,6 +2302,23 @@ void ChangeMetaText::flip(EditData*)
       }
 
 //---------------------------------------------------------
+//   ChangeAudio
+//---------------------------------------------------------
+
+ChangeAudio::ChangeAudio(Score* s, PlayMode m)
+   : ChangeAudio(s, s->_audio, m)
+      {
+      }
+
+void ChangeAudio::flip(EditData*)
+      {
+      std::swap(audio, score->_audio);
+      std::swap(mode, score->_playMode);
+      score->masterScore()->updateSoloMute();
+      emit score->audioChanged();
+      }
+
+//---------------------------------------------------------
 //   ChangeSynthesizerState::flip
 //---------------------------------------------------------
 

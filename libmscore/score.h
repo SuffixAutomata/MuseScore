@@ -230,7 +230,8 @@ typedef QFlags<LayoutFlag> LayoutFlags;
 
 enum class PlayMode : char {
       SYNTHESIZER,
-      AUDIO
+      AUDIO,
+      SYNTHESIZER_AND_AUDIO
       };
 
 //---------------------------------------------------------
@@ -483,7 +484,7 @@ class Score : public QObject, public ScoreElement {
 
       Selection _selection;
       SelectionFilter _selectionFilter;
-      Audio* _audio { 0 };
+      std::shared_ptr<Audio> _audio;
       PlayMode _playMode { PlayMode::SYNTHESIZER };
       bool _isPlaying { false };
 
@@ -585,6 +586,8 @@ class Score : public QObject, public ScoreElement {
       void posChanged(POS, unsigned);
       void partColorChanged();
       void playlistChanged();
+      void audioChanged();
+      void channelSoloMuted(int channel);
 
    public:
       Score();
@@ -654,8 +657,8 @@ class Score : public QObject, public ScoreElement {
 
       bool appendScore(Score*, bool addPageBreak = false, bool addSectionBreak = true);
 
-      void write(XmlWriter&, bool onlySelection);
-      void writeMovement(XmlWriter&, bool onlySelection);
+      void write(XmlWriter&, bool onlySelection, bool archiveAudio = false);
+      void writeMovement(XmlWriter&, bool onlySelection, bool archiveAudio = false);
 
       QList<Staff*>& staves()                { return _staves; }
       const QList<Staff*>& staves() const    { return _staves; }
@@ -1074,7 +1077,6 @@ class Score : public QObject, public ScoreElement {
       void enterRest(const TDuration& d, InputState* externalInputState = nullptr);
       void cmdAddInterval(int, const std::vector<Note*>&);
       void cmdCreateTuplet(ChordRest*, Tuplet*);
-      void removeAudio();
 
       void doLayout();
       void doLayoutRange(const Fraction&, const Fraction&);
@@ -1144,8 +1146,9 @@ class Score : public QObject, public ScoreElement {
       void transposeSemitone(int semitone);
       void transposeDiatonicAlterations(TransposeDirection direction);
       void insertMeasure(ElementType type, MeasureBase*, bool createEmptyMeasures = false, bool moveSignaturesClef = true);
-      Audio* audio() const         { return _audio;    }
-      void setAudio(Audio* a)      { _audio = a;       }
+      Audio* audio() const         { return _audio.get();    }
+      std::shared_ptr<const Audio> sharedAudio() const { return _audio; }
+      void setAudio(std::shared_ptr<Audio> a) { _audio = std::move(a); }
       PlayMode playMode() const    { return _playMode; }
       void setPlayMode(PlayMode v) { _playMode = v;    }
       void setIsPlaying(bool v);
@@ -1273,6 +1276,7 @@ class Score : public QObject, public ScoreElement {
       constexpr static double defaultTempo()  { return _defaultTempo; }
 
       friend class ChangeSynthesizerState;
+      friend class ChangeAudio;
       friend class Chord;
       };
 
@@ -1433,6 +1437,7 @@ class MasterScore : public Score {
       void updateExpressive(Synthesizer* synth);
       void updateExpressive(Synthesizer* synth, bool expressive, bool force = false);
       void setSoloMute();
+      void updateSoloMute();
 
       using Score::pos;
       Fraction pos(POS pos) const { return _pos[int(pos)]; }

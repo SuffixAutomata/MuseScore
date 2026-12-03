@@ -703,12 +703,13 @@ void Channel::setChannel(int value)
 //   setSoloMute
 //---------------------------------------------------------
 
-void Channel::setSoloMute(bool value)
+void Channel::setSoloMute(bool instrumentMute, bool audioSoloMute)
       {
-      if (_soloMute != value) {
-            _soloMute = value;
+      const bool wasMuted = soloMute();
+      _soloMute = instrumentMute;
+      _audioSoloMute = audioSoloMute;
+      if (wasMuted != soloMute())
             firePropertyChanged(Prop::SOLOMUTE);
-            }
       }
 
 //---------------------------------------------------------

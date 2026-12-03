@@ -37,6 +37,7 @@
 
 #include "mixerdetails.h"
 #include "mixertrack.h"
+#include "mixertrackaudio.h"
 #include "mixertrackchannel.h"
 #include "mixertrackpart.h"
 #include "mixertrackitem.h"
@@ -331,6 +332,7 @@ void Mixer::setPlaybackScore(Score* score)
       {
       if (_score != score) {
             _score = score;
+            audioStrip = nullptr;
             mixerDetails->setTrack(0);
             }
       updateTracks();
@@ -344,7 +346,10 @@ void Mixer::setScore(Score* score)
       {
       // No equality check, this function seems to need to cause
       // mixer update every time it gets called.
+      disconnect(audioChangedConnection);
       _activeScore = score;
+      if (score)
+            audioChangedConnection = connect(score->masterScore(), &Score::audioChanged, this, &Mixer::updateTracks);
       setPlaybackScore(_activeScore ? _activeScore->masterScore()->playbackScore() : nullptr);
 
       partOnlyCheckBox->setChecked(mscore->playPartOnly());
@@ -362,7 +367,9 @@ void Mixer::updateTracks()
       Part* selPart = oldSel ? oldSel->part() : 0;
       Channel* selChan = oldSel ? oldSel->chan() : 0;
 
-      if (_score && !selPart) {
+      const bool selectAudio = audioStrip && audioStrip->selected() && _score && _score->masterScore()->audio();
+      audioStrip = nullptr;
+      if (_score && !selPart && !selectAudio) {
             //If nothing selected, select first available track
             if (!_score->parts().isEmpty())
                   {
@@ -374,6 +381,7 @@ void Mixer::updateTracks()
 
 
       if (trackHolder) {
+            trackHolder->hide();
             trackAreaLayout->removeWidget(trackHolder);
             trackHolder->deleteLater();
             trackHolder = 0;
@@ -446,6 +454,13 @@ void Mixer::updateTracks()
                   }
             }
 
+      if (_score->masterScore()->audio()) {
+            audioStrip = new MixerTrackAudio(trackHolder, _score->masterScore());
+            holderLayout->addWidget(audioStrip);
+            connect(audioStrip, &MixerTrackAudio::activated, this, [this] { notifyTrackSelected(nullptr); });
+            audioStrip->setSelected(selectAudio);
+            }
+
       holderLayout->addSpacerItem(new QSpacerItem(1, 1, QSizePolicy::Expanding, QSizePolicy::Fixed));
       keepScrollPosition();
       }
@@ -480,14 +495,15 @@ void Mixer::expandToggled(Part* part, bool expanded)
 
 void Mixer::notifyTrackSelected(MixerTrack* track)
       {
-      for (MixerTrack* mt: qAsConst(trackList)) {
-            if (!(mt->mti()->part() == track->mti()->part() &&
-                  mt->mti()->chan() == track->mti()->chan() &&
-                  mt->mti()->trackType() == track->mti()->trackType())) {
+      if (audioStrip)
+            audioStrip->setSelected(!track);
+      for (MixerTrack* mt : qAsConst(trackList)) {
+            if (!track || mt->mti()->part() != track->mti()->part()
+                || mt->mti()->chan() != track->mti()->chan()
+                || mt->mti()->trackType() != track->mti()->trackType())
                   mt->setSelected(false);
-                  }
             }
-      mixerDetails->setTrack(track->mti());
+      mixerDetails->setTrack(track ? track->mti() : nullptr);
       }
 
 

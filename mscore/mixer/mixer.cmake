@@ -4,6 +4,8 @@ set(MSCORE_MIXER_SRC
     ${CMAKE_CURRENT_LIST_DIR}/mixer.h
     ${CMAKE_CURRENT_LIST_DIR}/mixerdetails.cpp
     ${CMAKE_CURRENT_LIST_DIR}/mixerdetails.h
+    ${CMAKE_CURRENT_LIST_DIR}/mixertrackaudio.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/mixertrackaudio.h
     ${CMAKE_CURRENT_LIST_DIR}/mixertrack.h
     ${CMAKE_CURRENT_LIST_DIR}/mixertrackchannel.cpp
     ${CMAKE_CURRENT_LIST_DIR}/mixertrackchannel.h

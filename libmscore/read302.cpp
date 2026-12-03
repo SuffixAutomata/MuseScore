@@ -67,9 +67,9 @@ bool Score::read(XmlReader& e)
                   e.skipCurrentElement();
 #endif
                   }
-            else if (tag == "Audio") {
-                  _audio = new Audio;
-                  _audio->read(e);
+            else if (tag == "AudioTrack" || tag == "Audio") {
+                  _audio = std::make_shared<Audio>();
+                  _playMode = _audio->read(e, _playMode);
                   }
             else if (tag == "showOmr")
                   masterScore()->setShowOmr(e.readInt());

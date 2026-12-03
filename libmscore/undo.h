@@ -43,6 +43,8 @@ Q_DECLARE_LOGGING_CATEGORY(undoRedo);
 
 namespace Ms {
 
+class Audio;
+enum class PlayMode : char;
 class ElementList;
 class Element;
 class Instrument;
@@ -1124,6 +1126,23 @@ class ChangeSynthesizerState : public UndoCommand {
    public:
       ChangeSynthesizerState(Score* s, const SynthesizerState& st) : score(s), state(st) {}
       UNDO_NAME("ChangeSynthesizerState")
+      };
+
+//---------------------------------------------------------
+//   ChangeAudio
+//---------------------------------------------------------
+
+class ChangeAudio : public UndoCommand {
+      Score* score;
+      std::shared_ptr<Audio> audio;
+      PlayMode mode;
+
+      void flip(EditData*) override;
+
+   public:
+      ChangeAudio(Score* s, std::shared_ptr<Audio> a, PlayMode m) : score(s), audio(std::move(a)), mode(m) {}
+      ChangeAudio(Score*, PlayMode);
+      UNDO_NAME("ChangeAudio")
       };
 
 //---------------------------------------------------------

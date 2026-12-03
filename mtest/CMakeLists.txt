@@ -208,6 +208,10 @@ subdirs (
         testscript
         )
 
+if (HAS_AUDIOFILE)
+      add_subdirectory(mscore/audiotrack)
+endif()
+
 if (OMR)
 subdirs(omr)
 endif (OMR)

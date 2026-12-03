@@ -15,6 +15,7 @@ EnablePlayForWidget::EnablePlayForWidget(QWidget* target)
       _localPlayAction->setShortcuts(playAction->shortcuts());
       _localPlayAction->setShortcutContext(Qt::WidgetShortcut);
       _target->addAction(_localPlayAction);
+      _target->addAction(getAction("special-play"));
       qApp->installEventFilter(_target);
       QObject::connect(_localPlayAction, SIGNAL(triggered()), mscore->playButton(), SLOT(click()));
       }

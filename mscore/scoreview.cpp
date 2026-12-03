@@ -2346,18 +2346,24 @@ void ScoreView::cmd(const char* s)
             {{"mag"}, /*[](ScoreView* cv, const QByteArray&)*/ {
                   // ??
                   }},
-            {{"play"}, [](ScoreView* cv, const QByteArray&) {
+            {{"play", "special-play"}, [](ScoreView* cv, const QByteArray& command) {
+                  const bool special = command == "special-play";
+                  if (special && !cv->score()->masterScore()->audio())
+                        return;
                   // Stopping must not go through canStart(): its collectEvents() moves
                   // playPos, with Loop on to events.find(loopInTick), which is end() when
                   // no event is on that tick. The audio thread then takes the stop for
                   // the end of a whole-score loop and starts playing again ('4').
                   if (cv->state == ViewState::PLAY) {
+                        getAction("play")->setChecked(false);
                         cv->changeState(ViewState::NORMAL);
                         return;
                         }
-                  if (seq && seq->canStart()) {
-                        if (cv->state == ViewState::NORMAL || cv->state == ViewState::NOTE_ENTRY)
-                              cv->changeState(ViewState::PLAY);
+                  if (seq && seq->canStart(special)) {
+                        if (cv->state == ViewState::NORMAL || cv->state == ViewState::NOTE_ENTRY) {
+                              getAction("play")->setChecked(true);
+                              cv->changeState(ViewState::PLAY, special);
+                              }
                         }
                   else
                         getAction("play")->setChecked(false);

@@ -265,7 +265,7 @@ add_library(mscoreapp STATIC
       ruler.cpp
       fotomode.cpp drumtools.cpp
       selinstrument.cpp editstafftype.cpp texttools.cpp
-      editpitch.cpp editstringdata.cpp editraster.cpp pianotools.cpp mediadialog.cpp
+      editpitch.cpp editstringdata.cpp editraster.cpp pianotools.cpp mediadialog.cpp audiotrack.cpp audiotrack.h
       workspace.cpp workspacedialog.cpp chordview.cpp
       workspacecombobox.cpp
       albummanager.cpp

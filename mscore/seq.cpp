@@ -37,6 +37,7 @@
 
 #include <QFile>
 
+#include "audiotrack.h"
 #include "libmscore/audio.h"
 #include "libmscore/chord.h"
 #include "libmscore/measure.h"
@@ -62,9 +63,6 @@
 #endif
 #endif
 
-#define OV_EXCLUDE_STATIC_CALLBACKS
-#include <vorbis/vorbisfile.h>
-
 namespace Ms {
 
 Seq* seq;
@@ -72,81 +70,8 @@ Seq* seq;
 static const int guiRefresh   = 10;       // Hz
 static const int peakHoldTime = 1400;     // msec
 static const int peakHold     = (peakHoldTime * guiRefresh) / 1000;
-static OggVorbis_File vf;
 
 static constexpr int minUtickBufferSize = 480 * 4 * 10; // about 10 measures of 4/4 time signature
-
-#if 0 // yet(?) unused
-static const int AUDIO_BUFFER_SIZE = 1024 * 512;  // 2 MB
-#endif
-
-//---------------------------------------------------------
-//   VorbisData
-//---------------------------------------------------------
-
-struct VorbisData {
-      int pos;          // current position in audio->data()
-      QByteArray data;
-      };
-
-static VorbisData vorbisData;
-
-static size_t ovRead(void* ptr, size_t size, size_t nmemb, void* datasource);
-static int ovSeek(void* datasource, ogg_int64_t offset, int whence);
-static long ovTell(void* datasource);
-
-static ov_callbacks ovCallbacks = {
-      ovRead, ovSeek, 0, ovTell
-      };
-
-//---------------------------------------------------------
-//   ovRead
-//---------------------------------------------------------
-
-static size_t ovRead(void* ptr, size_t size, size_t nmemb, void* datasource)
-      {
-      VorbisData* vd = (VorbisData*)datasource;
-      size_t n = size * nmemb;
-      if (vd->data.size() < int(vd->pos + n))
-            n = vd->data.size() - vd->pos;
-      if (n) {
-            const char* src = vd->data.data() + vd->pos;
-            memcpy(ptr, src, n);
-            vd->pos += int(n);
-            }
-      return n;
-      }
-
-//---------------------------------------------------------
-//   ovSeek
-//---------------------------------------------------------
-
-static int ovSeek(void* datasource, ogg_int64_t offset, int whence)
-      {
-      VorbisData* vd = (VorbisData*)datasource;
-      switch(whence) {
-            case SEEK_SET:
-                  vd->pos = (int)offset;
-                  break;
-            case SEEK_CUR:
-                  vd->pos += (int)offset;
-                  break;
-            case SEEK_END:
-                  vd->pos = vd->data.size() - (int)offset;
-                  break;
-            }
-      return 0;
-      }
-
-//---------------------------------------------------------
-//   ovTell
-//---------------------------------------------------------
-
-static long ovTell(void* datasource)
-      {
-      VorbisData* vd = (VorbisData*)datasource;
-      return vd->pos;
-      }
 
 //---------------------------------------------------------
 //   Seq
@@ -169,7 +94,6 @@ Seq::Seq()
 
       endUTick  = 0;
       state    = Transport::STOP;
-      oggInit  = false;
       _driver  = 0;
       playPos  = events.cbegin();
       playFrame  = 0;
@@ -269,20 +193,21 @@ Seq::~Seq()
 
 void Seq::setScoreView(ScoreView* v)
       {
-      if (oggInit) {
-            ov_clear(&vf);
-            oggInit = false;
-            }
-      if (cv !=v && cs) {
+      MasterScore* previousScore = cs;
+      if (cv != v && cs) {
             unmarkNotes();
             stopWait();
             }
       cv = v;
       if (cs) {
+            disconnect(cs, &Score::channelSoloMuted, this, nullptr);
+            disconnect(cs, &Score::audioChanged, this, &Seq::updateAudioTrack);
             disconnect(cs, &Score::posChanged, this, nullptr);
             disconnect(cs, SIGNAL(playlistChanged()), this, SLOT(setPlaylistChanged()));
             }
       cs = cv ? cv->score()->masterScore() : 0;
+      if (cs != previousScore)
+            updateAudioTrack();
       midi = MidiRenderer(cs);
       midi.setMinChunkSize(10);
 
@@ -293,12 +218,27 @@ void Seq::setScoreView(ScoreView* v)
       _synti->reset();
       if (cs) {
             initInstruments();
+            connect(cs, &Score::channelSoloMuted, this, [this](int channel) { stopNotes(channel); });
+            connect(cs, &Score::audioChanged, this, &Seq::updateAudioTrack);
             connect(cs, &Score::posChanged, this, [this](POS pos, unsigned) {
                   if (preRollEnabled && state == Transport::STOP && (pos == POS::CURRENT || pos == POS::LEFT))
                         preRollTimer.start(0);
                   });
             connect(cs, SIGNAL(playlistChanged()), this, SLOT(setPlaylistChanged()));
             }
+      }
+
+void Seq::updateAudioTrack()
+      {
+      // The decoder is used only during transport playback.
+      stopWait();
+      midiRenderFuture.waitForFinished();
+      audioTrack.reset();
+      playbackAudio = cs ? cs->sharedAudio() : nullptr;
+      if (playbackAudio)
+            audioTrack = AudioTrack::open(playbackAudio->data());
+      playRecording = audioTrack && cs->playMode() != PlayMode::SYNTHESIZER;
+      playInstruments = !audioTrack || cs->playMode() != PlayMode::AUDIO;
       }
 
 //---------------------------------------------------------
@@ -402,37 +342,27 @@ void Seq::rewindStart()
       }
 
 //---------------------------------------------------------
-//   loopStart
-//---------------------------------------------------------
-
-void Seq::loopStart()
-      {
-      start();
-//      qDebug("LoopStart. playPos = %d", playPos);
-      }
-
-//---------------------------------------------------------
 //   canStart
 //    return true if sequencer can be started
 //---------------------------------------------------------
 
-bool Seq::canStart()
+bool Seq::canStart(bool specialPlay)
       {
-      if (!_driver)
+      if (!_driver || !cs || (specialPlay && !audioTrack))
             return false;
       collectEvents(getPlayStartUtick());
       return (!events.empty() && endUTick != 0);
       }
 
 // Some mixer and staff voice changes affect playback without editing the playlist.
-static QByteArray preRollSettings(MasterScore& score, const MasterSynthesizer& synth)
+static QByteArray preRollSettings(MasterScore& score, const MasterSynthesizer& synth, AudioTrackOverride mode = AudioTrackOverride::Mixer)
       {
       QByteArray settings;
       QDataStream out(&settings, QIODevice::WriteOnly);
       out << synth.masterTuning() << MScore::sampleRate << score.tempomap()->relTempo() << quint32(score.midiMapping().size());
       for (const auto& mapping : score.midiMapping()) {
             const Channel* ch = mapping.articulation();
-            out << ch->channel() << ch->synti() << ch->mute() << ch->soloMute();
+            out << ch->channel() << ch->synti() << ch->mutedForPlayback(mode);
             const auto& init = ch->initList();
             out << quint32(init.size());
             for (const auto& e : init)
@@ -450,7 +380,23 @@ static QByteArray preRollSettings(MasterScore& score, const MasterSynthesizer& s
 //    called from gui thread
 //---------------------------------------------------------
 
-void Seq::start()
+void Seq::start(bool specialPlay)
+      {
+      AudioTrackOverride mode = AudioTrackOverride::Mixer;
+      if (specialPlay) {
+            if (!audioTrack || !cs)
+                  return;
+            const auto& channels = cs->midiMapping();
+            const bool instrumentSolo = std::any_of(channels.begin(), channels.end(), [](const MidiMapping& mapping) {
+                  const Channel* ch = mapping.articulation();
+                  return ch->solo() && !ch->soloMute();
+                  });
+            mode = playbackAudio->mix().specialPlayOverride(instrumentSolo);
+            }
+      startPlayback(mode);
+      }
+
+void Seq::startPlayback(AudioTrackOverride mode)
       {
       if (!_driver) {
             qDebug("No driver!");
@@ -462,12 +408,12 @@ void Seq::start()
       allowBackgroundRendering = true;
       const int target = getPlayStartUtick();
       const bool localStart = state == Transport::STOP && target > 0
-            && cs->playMode() == PlayMode::SYNTHESIZER && !mscore->countIn()
+            && (playInstruments || mode != AudioTrackOverride::Mixer) && !mscore->countIn()
             && !preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT);
       const int generation = preRollGeneration.load();
       const bool ready = readyGeneration.load() == generation;
       const int prepared = preRollEnabled && localStart && predictedTarget == target && ready
-            && predictedSettings == preRollSettings(*cs, *_synti)
+            && predictedSettings == preRollSettings(*cs, *_synti, mode)
             ? generation : 0;
       if (preRollLog().isDebugEnabled()) {
             const auto tick = Fraction::fromTicks(cs->repeatList().utick2tick(target));
@@ -488,18 +434,6 @@ void Seq::start()
       if (localStart)
             noteTimer->stop();
       collectEvents(target);
-      if (cs->playMode() == PlayMode::AUDIO) {
-            if (!oggInit) {
-                  vorbisData.pos  = 0;
-                  vorbisData.data = cs->audio()->data();
-                  int n = ov_open_callbacks(&vorbisData, &vf, 0, 0, ovCallbacks);
-                  if (n < 0) {
-                        qDebug("ogg open failed: %d", n);
-                        }
-                  oggInit = true;
-                  }
-            }
-
       if (!preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) || (preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) && state == Transport::STOP))
             seek(target, prepared);
 
@@ -509,6 +443,7 @@ void Seq::start()
             useJackTransportSavedFlag    = true;
             preferences.setPreference(PREF_IO_JACK_USEJACKTRANSPORT, false);
             }
+      requestedAudioOverride = mode;
       startTransport();
       }
 
@@ -519,16 +454,13 @@ void Seq::start()
 
 void Seq::stop()
       {
+      requestedAudioOverride = AudioTrackOverride::Mixer;
       const bool seqStopped = (state == Transport::STOP);
       const bool driverStopped = !_driver || _driver->getState() == Transport::STOP;
       if (seqStopped && driverStopped)
             return;
 
       allowBackgroundRendering = false;
-      if (oggInit) {
-            ov_clear(&vf);
-            oggInit = false;
-            }
       if (!_driver)
             return;
       if (!preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) || (preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT) && _driver->getState() == Transport::PLAY))
@@ -687,7 +619,8 @@ void Seq::seqMessage(int msg, int arg)
                   break;
                   }
             case '4':   // Restart the playback at the end of the score
-                  loopStart();
+                  if (cv && cv->mscoreState() == STATE_PLAY)
+                        startPlayback(static_cast<AudioTrackOverride>(arg));
                   break;
             case '3':   // Loop restart while playing
                   seek(cs->repeatList().tick2utick(cs->loopInTick().ticks()));
@@ -738,7 +671,7 @@ void Seq::seqMessage(int msg, int arg)
 
 void Seq::playEvent(const NPlayEvent& event, unsigned framePos)
       {
-      const bool playedNote = dispatchPlaybackEvent(event, [&](const NPlayEvent& e) { putEvent(e, framePos); });
+      const bool playedNote = dispatchPlaybackEvent(event, [&](const NPlayEvent& e) { putEvent(e, framePos); }, playingAudioOverride);
       PianoTools* piano = mscore->pianoTools();
       if (playedNote && piano && piano->isVisible()) {
             if (event.velo())
@@ -1158,6 +1091,24 @@ void Seq::addCountInClicks()
       countInPlayFrame = 0;
       }
 
+void Seq::mixPlayback(unsigned frames, float* buffer)
+      {
+      if (playInstruments || playingAudioOverride != AudioTrackOverride::Mixer) {
+            metronome(frames, buffer, inCountIn);
+            _synti->process(frames, buffer);
+            }
+      const bool includeRecording = playingAudioOverride == AudioTrackOverride::Solo
+            || (playingAudioOverride == AudioTrackOverride::Mixer && playRecording);
+      if (includeRecording && !inCountIn && playPos != eventsEnd) {
+            if (audioSeekPending) {
+                  audioTrack->seek(double(playFrame) / MScore::sampleRate, MScore::sampleRate);
+                  audioSeekPending = false;
+                  }
+            audioTrack->mix(frames, buffer, _synti->gain() * _synti->boost(), playbackAudio->gains(playingAudioOverride));
+            }
+      independentMetronome(frames, buffer);
+      }
+
 //-------------------------------------------------------------------
 //   process
 //    This function is called in a realtime context. This
@@ -1209,14 +1160,19 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
                   // Need to change state after calling collectEvents()
                   state = Transport::PLAY;
                   loopSeekPending = false;
-                  if (mscore->countIn() && cs->playMode() == PlayMode::SYNTHESIZER) {
+                  audioSeekPending = true;
+                  playingAudioOverride = requestedAudioOverride.exchange(AudioTrackOverride::Mixer);
+                  if (playingAudioOverride != AudioTrackOverride::Mixer)
+                        _synti->allSoundsOff(-1);
+                  inCountIn = mscore->countIn() && (playInstruments || playingAudioOverride != AudioTrackOverride::Mixer);
+                  if (inCountIn)
                         countInEvents.clear();
-                        inCountIn = true;
-                        }
                   emit toGui('1');
                   }
             // Got a message from JACK Transport panel: Stop
             else if (state == Transport::PLAY && driverState == Transport::STOP) {
+                  const AudioTrackOverride finishedMode = playingAudioOverride;
+                  playingAudioOverride = AudioTrackOverride::Mixer;
                   state = Transport::STOP;
                   preRollForStart = 0;
                   loopSeekPending = false;
@@ -1225,8 +1181,8 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
                   initInstruments(true);
                   if (playPos == eventsEnd) {
                         if (mscore->loop()) {
-                              qDebug("Seq.cpp - Process - Loop whole score. playPos = %d, cs->pos() = %d", playPos->first, cs->pos().ticks());
-                              emit toGui('4');
+                              qDebug("Loop whole score from tick %d", cs->pos().ticks());
+                              emit toGui('4', int(finishedMode));
                               return;
                               }
                         else {
@@ -1349,42 +1305,11 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
                               }
                         }
                   if (n) {
-                        if (cs->playMode() == PlayMode::SYNTHESIZER) {
-                              metronome(n, p, inCountIn);
-                              _synti->process(n, p);
-
-                              // Mix after synthesizer processing so the
-                              // independent click bypasses Master Volume
-                              independentMetronome(n, p);
-
-                              p += n * 2;
-                              *pPlayFrame  += n;
-                              framesRemain -= n;
-                              framePos     += n;
-                              }
-                        else {
-                              while (n > 0) {
-                                    int section;
-                                    float** pcm;
-                                    long rn = ov_read_float(&vf, &pcm, n, &section);
-                                    if (rn == 0)
-                                          break;
-
-                                    float* audioStart = p;
-
-                                    for (int i = 0; i < rn; ++i) {
-                                          *p++ = pcm[0][i];
-                                          *p++ = pcm[1][i];
-                                          }
-
-                                    independentMetronome(rn, audioStart);
-
-                                    *pPlayFrame  += rn;
-                                    framesRemain -= rn;
-                                    framePos     += rn;
-                                    n            -= rn;
-                                    }
-                              }
+                        mixPlayback(n, p);
+                        p += n * 2;
+                        *pPlayFrame  += n;
+                        framesRemain -= n;
+                        framePos     += n;
                         }
                   const NPlayEvent& event = (*pPlayPos)->second;
                   playEvent(event, framePos);
@@ -1419,38 +1344,8 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
                   mutex.unlock();
                   }
             if (framesRemain) {
-                  if (cs->playMode() == PlayMode::SYNTHESIZER) {
-                        metronome(framesRemain, p, inCountIn);
-                        _synti->process(framesRemain, p);
-
-                        independentMetronome(framesRemain, p);
-
-                        *pPlayFrame += framesRemain;
-                        }
-                  else {
-                        int n = framesRemain;
-                        while (n > 0) {
-                              int section;
-                              float** pcm;
-                              long rn = ov_read_float(&vf, &pcm, n, &section);
-                              if (rn == 0)
-                                    break;
-
-                              float* audioStart = p;
-
-                              for (int i = 0; i < rn; ++i) {
-                                    *p++ = pcm[0][i];
-                                    *p++ = pcm[1][i];
-                                    }
-
-                              independentMetronome(rn, audioStart);
-
-                              *pPlayFrame  += rn;
-                              framesRemain -= rn;
-                              framePos     += rn;
-                              n            -= rn;
-                              }
-                        }
+                  mixPlayback(framesRemain, p);
+                  *pPlayFrame += framesRemain;
                   }
             if (*pPlayPos == pEventsEnd) {
                   if (inCountIn) {
@@ -1498,7 +1393,7 @@ void Seq::process(unsigned framesPerPeriod, float* buffer)
       qreal lv = 0.0f;
       qreal rv = 0.0f;
       p = buffer;
-      for (unsigned i = 0; i < framesRemain; ++i) {
+      for (unsigned i = 0; i < framesPerPeriod; ++i) {
             qreal val = *p;
             lv = qMax(lv, qAbs(val));
             p++;
@@ -1578,6 +1473,9 @@ void Seq::renderChunk(const MidiRenderer::Chunk& ch, EventMap* eventMap)
       ctx.metronome = true;
       ctx.renderHarmony = true;
       midi.renderChunk(ch, eventMap, ctx);
+      // Keep the transport running through the final beat, including a score ending in rests.
+      if (audioTrack && ch.utick2() == cs->repeatList().ticks())
+            eventMap->emplace(ch.utick2(), NPlayEvent(ME_INVALID, 0, 0, 0));
       renderEventsStatus.setOccupied(ch.utick1(), ch.utick2());
       }
 
@@ -1710,7 +1608,7 @@ void Seq::invalidatePreRoll()
 void Seq::preparePreRoll()
       {
       if (!preRollEnabled || !_driver || !cs || !cs->lastMeasure() || state != Transport::STOP || _driver->getState() != Transport::STOP
-          || cs->playMode() != PlayMode::SYNTHESIZER || mscore->countIn() || preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT))
+          || !playInstruments || mscore->countIn() || preferences.getBool(PREF_IO_JACK_USEJACKTRANSPORT))
             return;
       // Reading the loop position here must not change the selection or locators.
       const int tick = (mscore->loop() ? cs->loopInTick() : cs->playPos()).ticks();
@@ -1813,6 +1711,7 @@ void Seq::setPos(int utick)
       updateSynthesizerState(ucur, utick);
 
       playFrame = cs->utick2utime(utick) * MScore::sampleRate;
+      audioSeekPending = true;
       playPos   = events.lower_bound(utick);
       mutex.unlock();
       }
@@ -1845,11 +1744,6 @@ void Seq::seekCommon(int utick)
             return;
 
       collectEvents(utick);
-
-      if (cs->playMode() == PlayMode::AUDIO) {
-            ogg_int64_t sp = cs->utick2utime(utick) * MScore::sampleRate;
-            ov_pcm_seek(&vf, sp);
-            }
 
       guiPos = events.lower_bound(utick);
       mscore->setPos(Fraction::fromTicks(cs->repeatList().utick2tick(utick)));

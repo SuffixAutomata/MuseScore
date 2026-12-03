@@ -2436,6 +2436,14 @@ Shortcut Shortcut::_sc[] = {
          ShortcutFlags::A_CHECKABLE
          },
       {
+         MsWidget::SCORE_TAB,
+         STATE_NORMAL | STATE_NOTE_ENTRY | STATE_PLAY,
+         "special-play",
+         QT_TRANSLATE_NOOP("action","Special Play"),
+         QT_TRANSLATE_NOOP("action","Player: special play with audio track"),
+         QT_TRANSLATE_NOOP("action","If the audio track is muted or an instrument is soloed, play the recording with any soloed instruments. Otherwise play without the recording.")
+         },
+      {
          MsWidget::MAIN_WINDOW,
          STATE_PLAY,
          "play-prev-chord",
@@ -3155,10 +3163,11 @@ Shortcut Shortcut::_sc[] = {
          },
       {
          MsWidget::MAIN_WINDOW,
-         STATE_NORMAL | STATE_NOTE_ENTRY | STATE_EDIT  | STATE_PLAY | STATE_FOTO,
+         STATE_NORMAL | STATE_NOTE_ENTRY,
          "media",
-         QT_TRANSLATE_NOOP("action","Additional Media…"),
-         QT_TRANSLATE_NOOP("action","Show media dialog")
+         QT_TRANSLATE_NOOP("action","Manage audio track"),
+         QT_TRANSLATE_NOOP("action","Audio Track…"),
+         0, Icons::Invalid_ICON, Qt::WindowShortcut, ShortcutFlags::A_SCORE
          },
       {
          MsWidget::SCORE_TAB,
@@ -4694,8 +4703,7 @@ void Shortcut::load()
       if (MScore::debugMode)
             qDebug("read shortcuts from <%s>", qPrintable(f.fileName()));
 
-      Shortcut* preRoll = getShortcut("playback-preroll");
-      bool hasPreRollEntry = false;
+      QSet<Shortcut*> newShortcuts { getShortcut("playback-preroll"), getShortcut("special-play") };
       XmlReader e(&f);
 
       while (e.readNextStartElement()) {
@@ -4708,8 +4716,7 @@ void Shortcut::load()
                                     if (tag == "key") {
                                           QString val(e.readElementText());
                                           sc = getShortcut(qPrintable(val));
-                                          if (sc == preRoll)
-                                                hasPreRollEntry = true;
+                                          newShortcuts.remove(sc);
                                           if (!sc) { // shortcut not found
                                                 if (!(!strcmp(qPrintable(val), "toggle-feedback")
                                                       || !strcmp(qPrintable(val), "toggle-insert-mode"))
@@ -4741,9 +4748,11 @@ void Shortcut::load()
                   e.unknown();
             }
       source = f.fileName();
-      // Older saved profiles predate this action. An explicitly empty entry is an unbinding.
-      if (customSource() && !hasPreRollEntry)
-            addUnclaimedDefaultShortcuts(preRoll);
+      // Backfill actions missing from older profiles, respecting conflicts and explicit unbindings.
+      if (customSource()) {
+            for (Shortcut* shortcut : newShortcuts)
+                  addUnclaimedDefaultShortcuts(shortcut);
+            }
       dirty = false;
       }
 
@@ -4835,6 +4844,14 @@ void Shortcut::loadFromNewFile(QString fileLocation)
                   s->setKeys(sc.keys);
                   s->setStandardKey(sc.standardKey);
                   }
+            }
+      // An imported older profile may already use Shift+Space for another action.
+      Shortcut* specialPlay = getShortcut("special-play");
+      if (!list.isEmpty() && std::none_of(list.cbegin(), list.cend(), [specialPlay](const Shortcut1& sc) {
+            return sc.key == specialPlay->key();
+            })) {
+            specialPlay->clear();
+            addUnclaimedDefaultShortcuts(specialPlay);
             }
       source = fileLocation;
       dirty = true;

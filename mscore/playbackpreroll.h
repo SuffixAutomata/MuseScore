@@ -17,11 +17,11 @@ class Synthesizer;
 
 // Apply the same mute, note-off and restrike rules to audible and silent playback.
 template<typename Send>
-bool dispatchPlaybackEvent(const NPlayEvent& event, Send send)
+bool dispatchPlaybackEvent(const NPlayEvent& event, Send send, AudioTrackOverride mode = AudioTrackOverride::Mixer)
       {
       const int type = event.type();
       if (type == ME_NOTEON) {
-            if (event.isMuted())
+            if (event.isMuted(mode))
                   return false;
             if (event.discard()) { // ignore noteoff but restrike noteon
                   if (!event.velo())

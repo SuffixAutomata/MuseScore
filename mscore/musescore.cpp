@@ -131,6 +131,7 @@
 #include "libmscore/synthesizerstate.h"
 #include "libmscore/system.h"
 #include "libmscore/tempo.h"
+#include "libmscore/audio.h"
 #include "libmscore/undo.h"
 #include "libmscore/utils.h"
 #include "libmscore/volta.h"
@@ -1567,15 +1568,16 @@ MuseScore::MuseScore()
             layerSwitch = new QComboBox(this);
             layerSwitch->setToolTip(tr("Switch layer"));
             connect(layerSwitch, SIGNAL(activated(QString)), SLOT(switchLayer(QString)));
-            playMode = new QComboBox(this);
-            playMode->addItem(tr("Synthesizer"));
-            playMode->addItem(tr("Audio track"));
-            playMode->setToolTip(tr("Switch play mode"));
-            connect(playMode, SIGNAL(activated(int)), SLOT(switchPlayMode(int)));
-
-            _statusBar->addPermanentWidget(playMode);
             _statusBar->addPermanentWidget(layerSwitch);
             }
+      playMode = new QComboBox(this);
+      playMode->addItem(tr("Score only"));
+      playMode->addItem(tr("Audio track only"));
+      playMode->addItem(tr("Score and audio track"));
+      playMode->setAccessibleName(tr("Playback source"));
+      connect(playMode, SIGNAL(activated(int)), SLOT(switchPlayMode(int)));
+      _statusBar->addPermanentWidget(playMode);
+      playMode->hide();
 
       _statusBar->addPermanentWidget(_positionLabel, 0);
 
@@ -1861,8 +1863,8 @@ MuseScore::MuseScore()
       if (enableExperimental) {
             menuFile->addAction(getAction("album"));
             menuFile->addAction(getAction("layer"));
-            menuFile->addAction(getAction("media"));
-      }
+            }
+      menuFile->addAction(getAction("media"));
       menuFile->addSeparator();
       menuFile->addAction(getAction("print"));
 #ifndef Q_OS_MAC // On Mac, the Quit option is already in the "MuseScore" menu
@@ -3192,6 +3194,8 @@ void MuseScore::setCurrentView(int tabIdx, int idx)
 
 void MuseScore::setCurrentScoreView(ScoreView* view)
       {
+      if (cs)
+            disconnect(cs->masterScore(), &Score::audioChanged, this, &MuseScore::updatePlayMode);
       cv = view;
       if (cv) {
             ctab = (tab2 && tab2->view() == view) ? tab2 : tab1;
@@ -3206,6 +3210,8 @@ void MuseScore::setCurrentScoreView(ScoreView* view)
                   updateInputState(cv->score());
                   }
             cs = cv->score();
+            if (cs)
+                  connect(cs->masterScore(), &Score::audioChanged, this, &MuseScore::updatePlayMode);
             cv->setFocusRect();
             }
       else
@@ -3226,10 +3232,9 @@ void MuseScore::setCurrentScoreView(ScoreView* view)
       QString fileName = cs ? cs->importedFilePath() : "";
       midiPanelOnSwitchToFile(fileName);
 
-      if (enableExperimental) {
+      if (enableExperimental)
             updateLayer();
-            updatePlayMode();
-            }
+      updatePlayMode();
 
       if (seq)
             seq->setScoreView(cv);
@@ -5130,6 +5135,7 @@ void MuseScore::changeState(ScoreState val)
       bool noteEntry = val & STATE_NOTE_ENTRY;
       a->setChecked(noteEntry);
       _sstate = val;
+      updatePlayMode();
 
       emit scoreStateChanged(_sstate);
 
@@ -6486,8 +6492,12 @@ void MuseScore::switchLayer(const QString& s)
 
 void MuseScore::switchPlayMode(int mode)
       {
-      if (cs)
-            cs->setPlayMode(PlayMode(mode));
+      if (!cs || cs->masterScore()->playMode() == PlayMode(mode))
+            return;
+      MasterScore* score = cs->masterScore();
+      score->startCmd();
+      score->undo(new ChangeAudio(score, PlayMode(mode)));
+      score->endCmd();
       }
 
 //---------------------------------------------------------
@@ -7289,7 +7299,7 @@ void MuseScore::cmd(QAction* a, const QString& cmd)
             ResourceManager r(0);
             r.exec();
             }
-      else if (cmd == "media" && enableExperimental)
+      else if (cmd == "media")
             showMediaDialog();
       else if (cmd == "page-settings")
             showPageSettings();
@@ -7624,12 +7634,16 @@ void MuseScore::updateLayer()
 
 void MuseScore::updatePlayMode()
       {
-      bool enable = false;
-      if (cs) {
-            enable = cs->audio() != 0;
-            playMode->setCurrentIndex(int(cs->playMode()));
+      const MasterScore* score = cs ? cs->masterScore() : nullptr;
+      const Audio* audio = score ? score->audio() : nullptr;
+      if (audio) {
+            playMode->setCurrentIndex(int(score->playMode()));
+            playMode->setToolTip(tr("Playback source for %1").arg(QFileInfo(audio->path()).fileName()));
             }
-      playMode->setVisible(enable);
+      playMode->setVisible(audio != nullptr);
+      playMode->setEnabled(cs && !cs->readOnly() && (_sstate & (STATE_NORMAL | STATE_NOTE_ENTRY)));
+      const Shortcut* specialPlay = Shortcut::getShortcut("special-play");
+      specialPlay->action()->setEnabled(audio && (_sstate & specialPlay->state()));
       }
 
 //---------------------------------------------------------

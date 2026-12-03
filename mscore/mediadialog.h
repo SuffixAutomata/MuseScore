@@ -43,7 +43,6 @@ class MediaDialog : public QDialog, Ui::MediaDialog {
       void addAudioPressed();
       void removeAudioPressed();
       void scanFileButtonPressed();
-      void audioFileButtonPressed();
 
    public:
       MediaDialog(QWidget* parent = 0);

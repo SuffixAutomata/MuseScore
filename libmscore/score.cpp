@@ -2026,16 +2026,6 @@ void Score::setSynthesizerState(const SynthesizerState& s)
       }
 
 //---------------------------------------------------------
-//   removeAudio
-//---------------------------------------------------------
-
-void Score::removeAudio()
-      {
-      delete _audio;
-      _audio = 0;
-      }
-
-//---------------------------------------------------------
 //   appendScore
 //---------------------------------------------------------
 
@@ -4658,6 +4648,33 @@ void MasterScore::setSoloMute()
                         }
                   }
             }
+      if (audio())
+            updateSoloMute();
+      }
+
+// Only channels in the playback score participate in solo. Channels outside
+// the active excerpt retain the mute applied by setPlaybackScore().
+void MasterScore::updateSoloMute()
+      {
+      if (!_playbackScore)
+            return;
+      std::vector<Channel*> channels;
+      for (const Part* part : _playbackScore->parts()) {
+            for (const auto& entry : *part->instruments()) {
+                  for (const Channel* channel : entry.second->channel())
+                        channels.push_back(playbackChannel(channel));
+                  }
+            }
+      const bool instrumentSolo = std::any_of(channels.begin(), channels.end(), [](const Channel* c) { return c->solo(); });
+      const bool recordingSolo = audio() && playMode() == PlayMode::SYNTHESIZER_AND_AUDIO && audio()->mix().solo;
+      if (audio())
+            audio()->setSoloMute(instrumentSolo && !recordingSolo && playMode() == PlayMode::SYNTHESIZER_AND_AUDIO);
+      for (Channel* channel : channels) {
+            const bool wasMuted = channel->soloMute();
+            channel->setSoloMute(instrumentSolo && !channel->solo(), recordingSolo && !channel->solo());
+            if (!wasMuted && channel->soloMute())
+                  emit channelSoloMuted(channel->channel());
+            }
       }
 
 //---------------------------------------------------------
@@ -5826,6 +5843,7 @@ void MasterScore::setPlaybackScore(Score* score)
                         }
                   }
             }
+      updateSoloMute();
       }
 
 //---------------------------------------------------------

@@ -37,6 +37,8 @@ class QTimer;
 
 namespace Ms {
 
+class Audio;
+class AudioTrack;
 class Note;
 class MasterScore;
 class Score;
@@ -152,7 +154,16 @@ class Seq : public QObject, public Sequencer {
       Fraction prevTimeSig;
       double prevTempo;
 
-      bool oggInit;
+      std::unique_ptr<AudioTrack> audioTrack;
+      std::shared_ptr<const Audio> playbackAudio;
+      bool playInstruments = true;
+      bool playRecording = false;
+      std::atomic<AudioTrackOverride> requestedAudioOverride { AudioTrackOverride::Mixer };
+      AudioTrackOverride playingAudioOverride = AudioTrackOverride::Mixer;  // latched by the audio thread
+      void startPlayback(AudioTrackOverride);
+      bool audioSeekPending = true;
+      void updateAudioTrack();
+      void mixPlayback(unsigned frames, float* buffer);
       bool playlistChanged;
 
       SeqMsgFifo toSeq;
@@ -350,7 +361,7 @@ class Seq : public QObject, public Sequencer {
       void seek(int utick);
       void seekRT(int utick);
       void stopNotes(int channel = -1, bool realTime = false);
-      void start();
+      void start(bool specialPlay = false);
       void stop();
       void setPos(POS, unsigned);
       void setMetronomeGain(float val);
@@ -366,9 +377,8 @@ class Seq : public QObject, public Sequencer {
    public:
       Seq();
       ~Seq();
-      bool canStart();
+      bool canStart(bool specialPlay = false);
       void rewindStart();
-      void loopStart();
       void seekEnd();
       void nextMeasure();
       void nextChord();
